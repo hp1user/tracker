@@ -486,6 +486,88 @@ class WeeklyCalendarWindow(ctk.CTkToplevel):
             )
             no_data.pack(pady=40)
 
+class LifetimeSummaryWindow(ctk.CTkToplevel):
+    """Popup window showing the cumulative all-time app usage totals."""
+    def __init__(self, parent, db_path):
+        super().__init__(parent)
+        self.db_path = db_path
+
+        self.title("All-Time Screen Time Report")
+        self.geometry("520x520")
+        self.minsize(460, 360)
+        self.configure(fg_color=THEME['bg_main'])
+        self.after(10, self.lift)
+
+        header_lbl = ctk.CTkLabel(
+            self,
+            text="📊 All-Time Screen Time Report",
+            font=ctk.CTkFont(family="Segoe UI", size=18, weight="bold"),
+            text_color=THEME['accent'],
+            anchor="w"
+        )
+        header_lbl.pack(fill="x", padx=20, pady=(20, 5))
+
+        total_seconds = database.get_all_time_total(self.db_path)
+        total_lbl = ctk.CTkLabel(
+            self,
+            text=f"Total Recorded Time: {format_duration(total_seconds)}",
+            font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+            text_color=THEME['text_primary'],
+            anchor="w"
+        )
+        total_lbl.pack(fill="x", padx=20, pady=(0, 15))
+
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=10, pady=10)
+
+        apps = database.get_all_time_breakdown(self.db_path)
+        if apps:
+            max_duration = apps[0]['duration']
+            for app in apps:
+                row = tk.Frame(scroll, bg=THEME['bg_card'])
+                row.pack(fill="x", padx=5, pady=4)
+
+                name_lbl = ctk.CTkLabel(
+                    row,
+                    text=app['exe_name'],
+                    font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                    anchor="w",
+                    width=180,
+                    fg_color=THEME['bg_card'],
+                    text_color=THEME['text_primary']
+                )
+                name_lbl.pack(side="left", padx=10, pady=8)
+
+                bar_value = app['duration'] / max_duration if max_duration > 0 else 0
+                bar = ctk.CTkProgressBar(
+                    row,
+                    orientation="horizontal",
+                    height=8,
+                    fg_color=THEME['bg_main'],
+                    progress_color=THEME['accent']
+                )
+                bar.set(bar_value)
+                bar.pack(side="left", fill="x", expand=True, padx=10)
+
+                val = ctk.CTkLabel(
+                    row,
+                    text=format_duration(app['duration']),
+                    font=ctk.CTkFont(family="Segoe UI", size=11),
+                    anchor="e",
+                    width=100,
+                    fg_color=THEME['bg_card'],
+                    text_color=THEME['text_primary']
+                )
+                val.pack(side="right", padx=10)
+        else:
+            no_data = ctk.CTkLabel(
+                scroll,
+                text="No recorded application activity found yet.",
+                font=ctk.CTkFont(family="Segoe UI", size=13),
+                text_color=THEME['text_muted']
+            )
+            no_data.pack(pady=40)
+
 class MonthlyCalendarWindow(ctk.CTkToplevel):
     """Popup window showing an interactive monthly grid of logged screen times."""
     def __init__(self, parent, db_path):
@@ -911,7 +993,7 @@ class TrackerDashboard(ctk.CTk):
         # Footer
         self.footer_label = ctk.CTkLabel(
             self.sidebar_frame, 
-            text="WofstudioZ Time Tracker v1.0.4", 
+            text="WofstudioZ Time Tracker v1.0.5", 
             font=ctk.CTkFont(family="Segoe UI", size=10),
             text_color=THEME['text_muted']
         )
@@ -1135,7 +1217,7 @@ class TrackerDashboard(ctk.CTk):
         
         update_desc = ctk.CTkLabel(
             update_info_frame,
-            text="Current version: v1.0.4. Check for new updates on GitHub.",
+            text="Current version: v1.0.5. Check for new updates on GitHub.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -1671,6 +1753,11 @@ class TrackerDashboard(ctk.CTk):
         print("[UI] Opening interactive monthly calendar pop-up modal...")
         MonthlyCalendarWindow(self, self.db_path)
 
+    def open_lifetime_popup(self):
+        """Open a cumulative all-time usage report pop-up modal."""
+        print("[UI] Opening lifetime usage report pop-up modal...")
+        LifetimeSummaryWindow(self, self.db_path)
+
     def build_history_tab(self):
         """Construct the merged History, Reports & Analytics layout."""
         # Clear previous history widgets
@@ -1695,7 +1782,7 @@ class TrackerDashboard(ctk.CTk):
         
         # Fetch statistics
         weekly_avg = database.get_weekly_average(self.db_path)
-        monthly_total = database.get_monthly_total(self.db_path)
+        all_time_total = database.get_all_time_total(self.db_path)
         
         # Helper to bind click commands to widgets and show a hand cursor
         def bind_card(widget, callback):
@@ -1727,13 +1814,13 @@ class TrackerDashboard(ctk.CTk):
         bind_card(lbl1, self.open_weekly_popup)
         bind_card(val1, self.open_weekly_popup)
         
-        # Card 2: This Month's Total Screen Time
+        # Card 2: Total Recorded Screen Time
         card2 = ctk.CTkFrame(stats_grid_frame, fg_color=THEME['bg_card'], corner_radius=8, border_width=1, border_color=THEME['border_subtle'])
         card2.grid(row=0, column=1, padx=10, pady=5, sticky="nsew")
         
         lbl2 = ctk.CTkLabel(
             card2, 
-            text="THIS MONTH'S TOTAL TIME (CLICK TO VIEW)", 
+            text="TOTAL RECORDED TIME (CLICK TO VIEW)", 
             font=ctk.CTkFont(family="Segoe UI", size=10, weight="bold"), 
             text_color=THEME['accent']
         )
@@ -1741,16 +1828,16 @@ class TrackerDashboard(ctk.CTk):
         
         val2 = ctk.CTkLabel(
             card2, 
-            text=format_duration(monthly_total), 
+            text=format_duration(all_time_total), 
             font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"), 
             text_color=THEME['text_primary']
         )
         val2.pack(padx=15, pady=(2, 12))
         
         # Make Card 2 clickable
-        bind_card(card2, self.open_monthly_popup)
-        bind_card(lbl2, self.open_monthly_popup)
-        bind_card(val2, self.open_monthly_popup)
+        bind_card(card2, self.open_lifetime_popup)
+        bind_card(lbl2, self.open_lifetime_popup)
+        bind_card(val2, self.open_lifetime_popup)
         
         # --- Analytics Charts Split Panel (Horizontal Split) ---
         charts_split_frame = tk.Frame(self.history_scroll, bg=THEME['bg_main'])
@@ -1790,10 +1877,10 @@ class TrackerDashboard(ctk.CTk):
         barchart = BarChart(right_card, weekly_totals, bar_color=THEME['accent'], width=380, height=220)
         barchart.pack(padx=20, pady=10, fill="both", expand=True)
         
-        # Monthly Top Apps Header
+        # All-time top apps header
         top_title = ctk.CTkLabel(
             self.history_scroll,
-            text="🏆 Top Apps This Month",
+            text="🏆 All Recorded Apps",
             font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
             anchor="w",
             text_color="#3b82f6"
@@ -1802,20 +1889,20 @@ class TrackerDashboard(ctk.CTk):
         
         desc_top = ctk.CTkLabel(
             self.history_scroll,
-            text="Most used applications in the current calendar month.",
+            text="All tracked applications recorded in the database up to now.",
             font=ctk.CTkFont(family="Segoe UI", size=12),
             text_color="#94a3b8",
             anchor="w"
         )
         desc_top.pack(fill="x", padx=10, pady=(0, 10))
         
-        # Fetch and list top monthly apps
-        monthly_apps = database.get_monthly_breakdown(self.db_path)
+        # Fetch and list all-time apps
+        lifetime_apps = database.get_all_time_breakdown(self.db_path)
         app_categories = database.get_app_categories(self.db_path)
         
-        if monthly_apps:
-            max_monthly_sec = monthly_apps[0]['duration']
-            for app in monthly_apps:
+        if lifetime_apps:
+            max_lifetime_sec = lifetime_apps[0]['duration']
+            for app in lifetime_apps:
                 exe = app['exe_name']
                 cat = app_categories.get(exe.lower(), "Uncategorized")
                 
@@ -1823,19 +1910,22 @@ class TrackerDashboard(ctk.CTk):
                     self.history_scroll,
                     exe_name=exe,
                     duration=app['duration'],
-                    total_duration=monthly_total,
-                    max_duration=max_monthly_sec,
-                    category=cat
+                    total_duration=all_time_total,
+                    max_duration=max_lifetime_sec,
+                    category=cat,
+                    db_path=self.db_path,
+                    date_str=None,
+                    is_expandable=True
                 )
                 row.pack(fill="x", padx=10, pady=4)
         else:
-            no_monthly_lbl = ctk.CTkLabel(
+            no_lifetime_lbl = ctk.CTkLabel(
                 self.history_scroll,
-                text="No monthly application tracking history recorded yet.",
+                text="No application tracking history has been recorded yet.",
                 font=ctk.CTkFont(family="Segoe UI", size=13),
                 text_color="#64748b"
             )
-            no_monthly_lbl.pack(pady=30)
+            no_lifetime_lbl.pack(pady=30)
 
     def refresh_data(self):
         """Fetch latest database stats and rebuild the UI list views."""
@@ -2133,7 +2223,7 @@ class TrackerDashboard(ctk.CTk):
         import webbrowser
         import tkinter.messagebox as messagebox
         
-        current_version = "v1.0.4"
+        current_version = "v1.0.5"
         url = "https://api.github.com/repos/hp1user/tracker/releases/latest"
         req = urllib.request.Request(
             url, 
@@ -2141,7 +2231,7 @@ class TrackerDashboard(ctk.CTk):
         )
         
         def parse_version(v):
-            """Parse 'v1.0.4' into comparable tuple (1, 0, 4)."""
+            """Parse 'v1.0.5' into comparable tuple (1, 0, 5)."""
             try:
                 return tuple(int(x) for x in v.lstrip("v").split("."))
             except Exception:

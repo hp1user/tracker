@@ -299,6 +299,38 @@ def get_weekly_average(db_path):
     finally:
         conn.close()
 
+def get_all_time_total(db_path):
+    """Return the total screen time in seconds across all recorded data for tracked categories."""
+    conn = get_db_connection(db_path)
+    try:
+        row = conn.execute("""
+            SELECT SUM(u.duration_seconds) as total
+            FROM app_usage u
+            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
+            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
+        """).fetchone()
+        return row['total'] if row and row['total'] is not None else 0
+    finally:
+        conn.close()
+
+
+def get_all_time_breakdown(db_path):
+    """Return all tracked applications and their cumulative usage totals across all recorded dates."""
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("""
+            SELECT u.exe_name, SUM(u.duration_seconds) as duration
+            FROM app_usage u
+            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
+            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
+            GROUP BY u.exe_name
+            ORDER BY duration DESC
+        """).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 def get_monthly_total(db_path):
     """Return the total screen time in seconds spent in the current month (only manually added/categorized apps)."""
     conn = get_db_connection(db_path)
@@ -612,15 +644,26 @@ def cleanup_anomalous_durations(conn):
         print(f"[Database] Error running cleanup_anomalous_durations: {e}")
 
 def get_project_breakdown_for_app(db_path, date_str, exe_name):
-    """Retrieve durations grouped by parsed project/file names for a specific app on a given date."""
+    """Retrieve durations grouped by parsed project/file names for a specific app.
+
+    If date_str is provided, only that day is used. Otherwise, the query aggregates all
+    recorded history for that executable up to the present.
+    """
     conn = get_db_connection(db_path)
     try:
-        rows = conn.execute("""
-            SELECT window_title, duration_seconds
-            FROM app_usage
-            WHERE date = ? AND LOWER(exe_name) = LOWER(?)
-        """, (date_str, exe_name)).fetchall()
-        
+        if date_str:
+            rows = conn.execute("""
+                SELECT window_title, duration_seconds
+                FROM app_usage
+                WHERE date = ? AND LOWER(exe_name) = LOWER(?)
+            """, (date_str, exe_name)).fetchall()
+        else:
+            rows = conn.execute("""
+                SELECT window_title, duration_seconds
+                FROM app_usage
+                WHERE LOWER(exe_name) = LOWER(?)
+            """, (exe_name,)).fetchall()
+
         project_durations = {}
         for row in rows:
             title = row['window_title']
@@ -629,7 +672,7 @@ def get_project_breakdown_for_app(db_path, date_str, exe_name):
             if project == "Unsaved":
                 continue
             project_durations[project] = project_durations.get(project, 0) + dur
-            
+
         result = [{'project_name': p, 'duration': d} for p, d in project_durations.items()]
         result.sort(key=lambda x: x['duration'], reverse=True)
         return result
