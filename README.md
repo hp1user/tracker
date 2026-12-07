@@ -15,6 +15,12 @@ A premium, local-only, and privacy-first time tracking application for Windows. 
 * **📦 Database Relocation & Migration**: Change your tracking database location at any time. The app safely pauses background tracking, copies the SQLite file to preservation, updates app settings, and resumes automatically.
 * **🔒 100% Offline & Private**: Zero external connections. All metrics, window logs, and goals are stored locally in an encrypted-on-request SQLite database.
 
+### v1.0.6 Updates
+
+* **Preserved Scroll Position**: Automatic 5-second dashboard refreshes no longer return users to the top of History & Reports, App Breakdown, or Browser Highlights.
+* **Improved Weekly Chart Labels**: Compact, staggered duration labels reduce overlap on narrow screens.
+* **Matching Application Icon**: The executable, taskbar, window, and system tray now use the same app icon.
+
 ---
 
 ## 📂 Project Structure

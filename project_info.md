@@ -1,5 +1,7 @@
 # Windows Time Tracker (Local-Only) - Full Project Documentation & Code
 
+> **Current application version: v1.0.6**
+
 This document provides a comprehensive overview of the **Windows Time Tracker** project, detailing its architecture, file structure, configuration, compilation processes, key technical solutions, and a full repository copy of all un-truncated source code files. Use this file as your reference to set up, run, and continue developing the tracker in your new Git repository (`D:\Extra\tracker`).
 
 ---
@@ -32,7 +34,7 @@ python main.py
 *(To run it without showing a terminal window in the background during script execution, use `pythonw main.py` instead).*
 
 ### 3. Application Behaviors
-* **Quiet Startup**: The app boots silently directly into the system tray. Look for the blue clock icon in your Windows notification tray (click the `^` arrow next to the clock if hidden).
+* **Quiet Startup**: The app boots silently directly into the system tray. Look for the Time Tracker app icon in your Windows notification tray (click the `^` arrow next to the clock if hidden).
 * **Opening the Dashboard**: Right-click the system tray icon and click **Open Dashboard** (or double-click the tray icon).
 * **Closing the Window**: Clicking the **"X"** close button on the dashboard will hide the window back to the tray rather than terminating the process.
 * **Quitting the Application**: Right-click the system tray icon and click **Quit** to save pending logs and shut down the background threads cleanly.
@@ -71,7 +73,16 @@ To compile the application into a single, windowless executable that boots quiet
   - If frozen (`.exe`), it uses `sys.executable`.
   - If running as a script, it maps pythonw executable + script path: `"{pythonw}" "{script}"`.
 
-### 3. Dynamic Database Relocation & Migration
+### 3. Refresh and Scroll Stability
+* **Problem**: Periodic dashboard rebuilds destroyed the active page widgets and reset the scroll position.
+* **Solution**: History & Reports, App Breakdown, and Browser Highlights now capture their vertical scroll offset before rebuilding and restore it after the scroll region is recalculated.
+* **Chart Layout**: Weekly chart durations use compact, staggered labels to reduce text overlap on small and resized layouts.
+
+### 4. Application Icon and Version
+* **Problem**: The executable/taskbar icon did not match the application logo, and the UI reported the older version.
+* **Solution**: `Assets/icon.ico` is regenerated from `Assets/icon.png`, packaging uses the matching ICO, and the application update checker/UI now report v1.0.6.
+
+### 5. Dynamic Database Relocation & Migration
 * **Problem**: Allowing users to move their database location at runtime without losing active state or corrupting files.
 * **Solution**: Written a folder selection handler in `ui.py`. It stops the tracker background thread to release file locks, copies the database using `shutil.copy2` to preserve transaction histories, updates `AppData\LocalTimeTracker\config.json`, triggers database re-initialization on the new path, and restarts the background tracker.
 
