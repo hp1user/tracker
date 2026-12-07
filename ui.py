@@ -805,10 +805,10 @@ class BarChart(tk.Canvas):
         if w < 20 or h < 20:
             return
             
-        padding_top = 40
+        padding_top = 52
         padding_bottom = 30
-        padding_left = 30
-        padding_right = 30
+        padding_left = 22
+        padding_right = 22
         
         plot_w = w - padding_left - padding_right
         plot_h = h - padding_top - padding_bottom
@@ -822,7 +822,7 @@ class BarChart(tk.Canvas):
             max_duration = 3600 # Fallback 1 hour limit to avoid divide by zero
             
         num_bars = len(self.data)
-        bar_gap = 16
+        bar_gap = 8
         total_gaps_w = bar_gap * (num_bars - 1)
         bar_w = (plot_w - total_gaps_w) / num_bars
         if bar_w < 5:
@@ -851,9 +851,21 @@ class BarChart(tk.Canvas):
             # Draw bar
             self.create_rectangle(bx1, by1, bx2, by2, fill=self.bar_color, outline="", width=0)
             
-            # Top duration label
-            dur_str = format_duration(dur)
-            self.create_text((bx1 + bx2) / 2, by1 - 12, text=dur_str, font=("Segoe UI", 9, "bold"), fill=THEME['text_primary'])
+            # Top duration label: keep chart labels compact and alternate their height
+            hours, remainder = divmod(dur, 3600)
+            minutes = remainder // 60
+            if hours:
+                dur_str = f"{hours}h {minutes}m" if minutes else f"{hours}h"
+            elif minutes:
+                dur_str = f"{minutes}m"
+            else:
+                dur_str = f"{dur}s"
+
+            label_y = by1 - 16
+            if i % 2:
+                label_y -= 18
+            label_y = max(padding_top - 10, label_y)
+            self.create_text((bx1 + bx2) / 2, label_y, text=dur_str, font=("Segoe UI", 8, "bold"), fill=THEME['text_primary'])
             
             # Bottom day label
             self.create_text((bx1 + bx2) / 2, h - 15, text=day_label, font=("Segoe UI", 10, "bold"), fill=THEME['text_secondary'])
@@ -881,8 +893,13 @@ class TrackerDashboard(ctk.CTk):
         self.minsize(850, 550)
         self.configure(fg_color=THEME['bg_main'])
         
-        # Set window icon - use the user's Assets/icon.png at high resolution
+        # Set both taskbar and window icons from the packaged application ICO
         try:
+            icon_base_dir = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+            icon_ico_path = os.path.join(icon_base_dir, "Assets", "icon.ico")
+            if os.path.exists(icon_ico_path):
+                self.iconbitmap(icon_ico_path)
+
             self.logo_pil = create_tray_icon_image(256, 256)
             self.logo_tk = ImageTk.PhotoImage(self.logo_pil)
             self.iconphoto(True, self.logo_tk)
@@ -993,7 +1010,7 @@ class TrackerDashboard(ctk.CTk):
         # Footer
         self.footer_label = ctk.CTkLabel(
             self.sidebar_frame, 
-            text="WofstudioZ Time Tracker v1.0.5", 
+            text="WofstudioZ Time Tracker v1.0.6",
             font=ctk.CTkFont(family="Segoe UI", size=10),
             text_color=THEME['text_muted']
         )
@@ -1217,7 +1234,7 @@ class TrackerDashboard(ctk.CTk):
         
         update_desc = ctk.CTkLabel(
             update_info_frame,
-            text="Current version: v1.0.5. Check for new updates on GitHub.",
+            text="Current version: v1.0.6. Check for new updates on GitHub.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -1760,6 +1777,9 @@ class TrackerDashboard(ctk.CTk):
 
     def build_history_tab(self):
         """Construct the merged History, Reports & Analytics layout."""
+        history_canvas = getattr(self.history_scroll, '_parent_canvas', None)
+        scroll_position = history_canvas.yview()[0] if history_canvas else 0
+
         # Clear previous history widgets
         for widget in self.history_scroll.winfo_children():
             widget.destroy()
@@ -1927,6 +1947,12 @@ class TrackerDashboard(ctk.CTk):
             )
             no_lifetime_lbl.pack(pady=30)
 
+        if history_canvas:
+            def restore_history_scroll():
+                history_canvas.update_idletasks()
+                history_canvas.yview_moveto(scroll_position)
+            self.after_idle(restore_history_scroll)
+
     def refresh_data(self):
         """Fetch latest database stats and rebuild the UI list views."""
         today = datetime.date.today().isoformat()
@@ -1942,6 +1968,9 @@ class TrackerDashboard(ctk.CTk):
         
         # 2. Rebuild the Active Tab
         if active_tab == "App Breakdown":
+            apps_canvas = getattr(self.apps_scroll, '_parent_canvas', None)
+            apps_scroll_position = apps_canvas.yview()[0] if apps_canvas else 0
+
             if self.rendered_grid_container:
                 self.rendered_grid_container.destroy()
                 self.rendered_grid_container = None
@@ -2043,7 +2072,16 @@ class TrackerDashboard(ctk.CTk):
                     )
                     empty_lbl.pack(fill="x", padx=15, pady=10)
 
+            if apps_canvas:
+                def restore_apps_scroll():
+                    apps_canvas.update_idletasks()
+                    apps_canvas.yview_moveto(apps_scroll_position)
+                self.after_idle(restore_apps_scroll)
+
         elif active_tab == "Browser Highlights":
+            browser_canvas = getattr(self.browser_scroll, '_parent_canvas', None)
+            browser_scroll_position = browser_canvas.yview()[0] if browser_canvas else 0
+
             for row in self.rendered_browser_rows:
                 row.destroy()
             self.rendered_browser_rows.clear()
@@ -2082,6 +2120,12 @@ class TrackerDashboard(ctk.CTk):
                 )
                 lbl.pack(pady=40)
                 self.rendered_browser_rows.append(lbl)
+
+            if browser_canvas:
+                def restore_browser_scroll():
+                    browser_canvas.update_idletasks()
+                    browser_canvas.yview_moveto(browser_scroll_position)
+                self.after_idle(restore_browser_scroll)
 
         elif active_tab == "History & Reports":
             self.build_history_tab()
@@ -2223,7 +2267,7 @@ class TrackerDashboard(ctk.CTk):
         import webbrowser
         import tkinter.messagebox as messagebox
         
-        current_version = "v1.0.5"
+        current_version = "v1.0.6"
         url = "https://api.github.com/repos/hp1user/tracker/releases/latest"
         req = urllib.request.Request(
             url, 
@@ -2231,7 +2275,7 @@ class TrackerDashboard(ctk.CTk):
         )
         
         def parse_version(v):
-            """Parse 'v1.0.5' into comparable tuple (1, 0, 5)."""
+            """Parse 'v1.0.6' into comparable tuple (1, 0, 6)."""
             try:
                 return tuple(int(x) for x in v.lstrip("v").split("."))
             except Exception:
