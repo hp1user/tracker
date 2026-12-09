@@ -86,7 +86,7 @@ def run_tray_helper():
     icon = pystray.Icon(
         "TimeTrackerIcon",
         create_tray_icon_image(),
-        "WofstudioZ Time Tracker",
+        "",
         menu=menu,
     )
 

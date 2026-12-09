@@ -1,6 +1,6 @@
-# Windows Time Tracker (Local-Only) - Full Project Documentation & Code
+# Time Tracker (Windows & macOS) - Project Documentation
 
-> **Current application version: v1.0.6**
+> **Current application version: v1.0.7**
 
 This document provides a comprehensive overview of the **Windows Time Tracker** project, detailing its architecture, file structure, configuration, compilation processes, key technical solutions, and a full repository copy of all un-truncated source code files. Use this file as your reference to set up, run, and continue developing the tracker in your new Git repository (`D:\Extra\tracker`).
 
@@ -13,8 +13,10 @@ The project consists of the following key files:
 3. **`tracker.py`**: Background thread that handles active window process polling and idle time detection.
 4. **`tray.py`**: Threaded system tray icon implementation with an options menu.
 5. **`ui.py`**: A lag-free CustomTkinter dark-mode dashboard with custom grid views and pop-up calendars.
-6. **`main.py`**: The central coordinator and application entry point.
-7. **`TimeTracker.spec`**: PyInstaller spec file for standalone executable compilation.
+6. **`main.py`**: The central coordinator, single-instance lock, and application entry point.
+7. **`platform_utils.py`**: Cross-platform OS abstractions for Windows (`win32`/`winreg`) and macOS (`AppKit`/`Quartz`/`LaunchAgent`).
+8. **`cloud_sync.py`**: Pure-stdlib Google Drive OAuth2 PKCE + REST v3 multi-device sync.
+9. **`TimeTracker.spec`**: PyInstaller spec file for standalone `.exe` (Windows) and `.app` (macOS) compilation.
 
 ---
 
@@ -80,7 +82,15 @@ To compile the application into a single, windowless executable that boots quiet
 
 ### 4. Application Icon and Version
 * **Problem**: The executable/taskbar icon did not match the application logo, and the UI reported the older version.
-* **Solution**: `Assets/icon.ico` is regenerated from `Assets/icon.png`, packaging uses the matching ICO, and the application update checker/UI now report v1.0.6.
+* **Solution**: `Assets/icon.ico` (Windows) and `Assets/icon.icns` (macOS) are generated from `Assets/icon.png`, packaging uses the matching icon, and the application update checker/UI now report v1.0.7.
+
+### 6. macOS Support & Menu Bar Isolation (v1.0.7)
+* **Problem**: Running `pystray` (`PyObjC`) and `Tkinter` (`Tcl/Tk`) on the same main Cocoa thread on macOS caused `SIGABRT` (`PyEval_RestoreThread: tstate is NULL`) when clicking menu bar items, and Apple's system Tk 8.5.9 rendered blank grey CustomTkinter windows.
+* **Solution**: Isolated the macOS `pystray` menu bar into a `--tray-helper` subprocess communicating via `stdin`/`stdout`, built `TimeTracker.app` with Python 3.10 + Tcl/Tk 9.0.4, and added a `tk.Menu.index` compatibility patch for Tk 9.0 empty menu indices.
+
+### 7. Multi-Device Google Drive Cloud Sync (v1.0.7)
+* **Problem**: Users running both Windows and macOS wanted combined tracking totals without sharing a raw SQLite file or bundling heavy cloud SDKs.
+* **Solution**: Implemented `cloud_sync.py` using Python stdlib (`urllib.request`, `http.server`, PKCE OAuth2) with `drive.file` scope. Each device uploads `device_<device_id>.json` hourly (and on quit/manual sync) to `LocalTimeTracker/` in the user's own Google Drive, and `database.py` merges `remote_usage` with local `app_usage` while normalizing `.exe` suffixes across platforms.
 
 ### 5. Dynamic Database Relocation & Migration
 * **Problem**: Allowing users to move their database location at runtime without losing active state or corrupting files.
@@ -2221,7 +2231,7 @@ class TrackerDashboard(ctk.CTk):
         
         update_desc = ctk.CTkLabel(
             update_info_frame,
-            text="Current version: v1.0.6. Check for new updates on GitHub.",
+            text="Current version: v1.0.7. Check for new updates on GitHub.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -3219,7 +3229,7 @@ class TrackerDashboard(ctk.CTk):
         import webbrowser
         import tkinter.messagebox as messagebox
         
-        current_version = "v1.0.6"
+        current_version = "v1.0.7"
         url = "https://api.github.com/repos/hp1user/tracker/releases/latest"
         req = urllib.request.Request(
             url, 

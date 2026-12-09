@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import database
+import cloud_sync
 from platform_utils import check_single_instance, get_config_path
 from tracker import WindowTracker
 from tray import SystemTrayApp, run_tray_helper
@@ -70,9 +71,13 @@ def main():
         print("[Main] Initiating application shutdown...")
         # 1. Stop the tracker (flushes remaining data and joins thread)
         tracker.stop()
-        # 2. Stop the tray icon
+        # 2. Final cloud sync if connected
+        if cloud_sync.is_connected():
+            ok, msg = cloud_sync.sync_now(db_path)
+            print(f"[Main] Final Google Drive sync: {ok} ({msg})")
+        # 3. Stop the tray icon
         tray.stop()
-        # 3. Destroy Tkinter window to terminate mainloop
+        # 4. Destroy Tkinter window to terminate mainloop
         app.after(0, app.destroy)
 
     # Initialize and start system tray

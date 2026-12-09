@@ -2,11 +2,13 @@ import datetime
 import os
 import shutil
 import json
+import threading
 import tkinter as tk
 import calendar
 import sys
 import customtkinter as ctk
 import database
+import cloud_sync
 import psutil
 from PIL import ImageTk
 from tray import create_tray_icon_image
@@ -254,7 +256,8 @@ class AppRow(tk.Frame):
         for widget in self.sub_frame.winfo_children():
             widget.destroy()
             
-        projects = database.get_project_breakdown_for_app(self.db_path, self.date_str, self.exe_name)
+        device_filter = getattr(self.dashboard, "device_filter", "all") if self.dashboard else "all"
+        projects = database.get_project_breakdown_for_app(self.db_path, self.date_str, self.exe_name, device_filter=device_filter)
         if projects:
             for idx, proj in enumerate(projects):
                 is_last = (idx == len(projects) - 1)
@@ -875,6 +878,11 @@ class TrackerDashboard(ctk.CTk):
         
         # Expanded apps state for dropdown memory
         self.expanded_apps = set()
+
+        # Cross-device filter ('all', 'local', or remote device_id) & sync state
+        self.device_filter = "all"
+        self.device_filter_map = {"All Devices": "all"}
+        self._sync_in_progress = False
         
         # Window setup
         self.title("WofstudioZ Time Tracker")
@@ -911,13 +919,14 @@ class TrackerDashboard(ctk.CTk):
         self.refresh_data()
         self.schedule_refresh()
         self.after(3000, lambda: self.run_update_check(quiet=True))
+        self.after(5000, self._schedule_cloud_sync)
 
     def _setup_sidebar(self):
         """Create left side panel with stats cards."""
         self.sidebar_frame = ctk.CTkFrame(self, width=220, corner_radius=0, fg_color=THEME['bg_sidebar'])
         self.sidebar_frame.grid(row=0, column=0, sticky="nsew")
         self.sidebar_frame.grid_propagate(False) # Prevent grid geometry resizing from collapsing the sidebar
-        self.sidebar_frame.grid_rowconfigure(4, weight=1) # Spacer row
+        self.sidebar_frame.grid_rowconfigure(5, weight=1) # Spacer row
         
         # Logo / Title
         try:
@@ -985,26 +994,42 @@ class TrackerDashboard(ctk.CTk):
         )
         self.avg_time_label.pack(padx=15, pady=(2, 10))
  
-        # Manual Refresh Button
+        # Manual Refresh & Cloud Sync Button
         self.refresh_btn = ctk.CTkButton(
             self.sidebar_frame,
             text="Sync & Refresh",
-            command=self.refresh_data,
+            command=self._manual_sync_and_refresh,
             fg_color=THEME['accent'],
             hover_color=THEME['accent_hover'],
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             height=32
         )
-        self.refresh_btn.grid(row=3, column=0, padx=15, pady=15, sticky="ew")
-        
+        self.refresh_btn.grid(row=3, column=0, padx=15, pady=(15, 8), sticky="ew")
+
+        # Device Scope Filter (All Devices / This Device / Synced Devices)
+        self.device_filter_menu = ctk.CTkOptionMenu(
+            self.sidebar_frame,
+            values=["All Devices"],
+            command=self._on_device_filter_change,
+            fg_color=THEME['btn_bg'],
+            button_color=THEME['btn_bg'],
+            button_hover_color=THEME['btn_hover'],
+            dropdown_fg_color=THEME['bg_card'],
+            dropdown_hover_color=THEME['btn_hover'],
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            height=28
+        )
+        self._refresh_device_filter_options()
+        self.device_filter_menu.grid(row=4, column=0, padx=15, pady=(0, 10), sticky="ew")
+
         # Footer
         self.footer_label = ctk.CTkLabel(
             self.sidebar_frame, 
-            text="WofstudioZ Time Tracker v1.0.6",
+            text="WofstudioZ Time Tracker v1.0.7",
             font=ctk.CTkFont(family="Segoe UI", size=10),
             text_color=THEME['text_muted']
         )
-        self.footer_label.grid(row=5, column=0, padx=20, pady=20, sticky="s")
+        self.footer_label.grid(row=6, column=0, padx=20, pady=20, sticky="s")
  
     def _setup_main_panel(self):
         """Create right side panel with tabs and data lists. Uses tk.Frame for maximum resize performance."""
@@ -1213,7 +1238,7 @@ class TrackerDashboard(ctk.CTk):
         
         update_desc = ctk.CTkLabel(
             update_info_frame,
-            text="Current version: v1.0.6. Check for new updates on GitHub.",
+            text="Current version: v1.0.7. Check for new updates on GitHub.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -1231,6 +1256,118 @@ class TrackerDashboard(ctk.CTk):
             text_color=THEME['text_primary']
         )
         check_update_btn.pack(side="right", padx=15, pady=15)
+
+        # Google Drive Cloud Sync Card
+        sync_card = ctk.CTkFrame(self.settings_scroll, fg_color=THEME['bg_card'], corner_radius=8)
+        sync_card.pack(fill="x", padx=10, pady=5)
+
+        sync_top_row = ctk.CTkFrame(sync_card, fg_color="transparent")
+        sync_top_row.pack(fill="x")
+
+        sync_info_frame = ctk.CTkFrame(sync_top_row, fg_color="transparent")
+        sync_info_frame.pack(side="left", padx=15, pady=10, fill="x", expand=True)
+
+        sync_label = ctk.CTkLabel(
+            sync_info_frame,
+            text="Google Drive Cloud Sync (Multi-Device)",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+            anchor="w"
+        )
+        sync_label.pack(fill="x")
+
+        sync_status = cloud_sync.get_sync_status()
+        if sync_status["connected"]:
+            email_part = sync_status.get("email") or "Google Account"
+            last_part = f" • Last sync: {sync_status['last_sync']}" if sync_status.get("last_sync") else ""
+            status_text = f"Connected as {email_part}{last_part} (syncs hourly)"
+            status_color = "#10b981"
+        else:
+            status_text = "Not connected. Sign in to sync & combine time across your machines."
+            status_color = THEME['text_secondary']
+
+        self.gdrive_status_label = ctk.CTkLabel(
+            sync_info_frame,
+            text=status_text,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color=status_color,
+            anchor="w"
+        )
+        self.gdrive_status_label.pack(fill="x")
+
+        sync_btns_frame = ctk.CTkFrame(sync_top_row, fg_color="transparent")
+        sync_btns_frame.pack(side="right", padx=15, pady=15)
+
+        if sync_status["connected"]:
+            sync_now_btn = ctk.CTkButton(
+                sync_btns_frame,
+                text="Sync Now",
+                command=lambda: self._run_cloud_sync_async(manual=True),
+                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                width=95,
+                fg_color=THEME['accent'],
+                hover_color=THEME['accent_hover'],
+                text_color=THEME['text_primary']
+            )
+            sync_now_btn.pack(side="left", padx=(0, 8))
+
+            disconnect_btn = ctk.CTkButton(
+                sync_btns_frame,
+                text="Disconnect",
+                command=self._disconnect_google_drive,
+                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                width=95,
+                fg_color="#991b1b",
+                hover_color="#7f1d1d",
+                text_color=THEME['text_primary']
+            )
+            disconnect_btn.pack(side="left")
+        else:
+            connect_btn = ctk.CTkButton(
+                sync_btns_frame,
+                text="Connect Google Drive",
+                command=self._connect_google_drive,
+                font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+                width=160,
+                fg_color=THEME['accent'],
+                hover_color=THEME['accent_hover'],
+                text_color=THEME['text_primary']
+            )
+            connect_btn.pack(side="left")
+
+        # Device Name Row inside Sync Card
+        dev_row = ctk.CTkFrame(sync_card, fg_color="transparent")
+        dev_row.pack(fill="x", padx=15, pady=(0, 12))
+
+        dev_lbl = ctk.CTkLabel(
+            dev_row,
+            text="This Device Name:",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=THEME['text_secondary'],
+        )
+        dev_lbl.pack(side="left", padx=(0, 10))
+
+        local_dev = cloud_sync.get_device_info()
+        self.device_name_entry = ctk.CTkEntry(
+            dev_row,
+            width=220,
+            fg_color=THEME['bg_main'],
+            border_color=THEME['border_subtle'],
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+        )
+        self.device_name_entry.insert(0, local_dev["device_name"])
+        self.device_name_entry.pack(side="left", padx=(0, 8))
+
+        save_dev_btn = ctk.CTkButton(
+            dev_row,
+            text="Save Name",
+            command=self._save_device_name,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            width=95,
+            fg_color=THEME['btn_bg'],
+            hover_color=THEME['btn_hover'],
+            text_color=THEME['text_primary'],
+        )
+        save_dev_btn.pack(side="left")
         
         # Section 2: Daily Goals Card
         goals_card = ctk.CTkFrame(self.settings_scroll, fg_color=THEME['bg_card'], corner_radius=8)
@@ -1752,8 +1889,8 @@ class TrackerDashboard(ctk.CTk):
         stats_grid_frame.grid_columnconfigure(1, weight=1)
         
         # Fetch statistics
-        weekly_avg = database.get_weekly_average(self.db_path)
-        all_time_total = database.get_all_time_total(self.db_path)
+        weekly_avg = database.get_weekly_average(self.db_path, device_filter=self.device_filter)
+        all_time_total = database.get_all_time_total(self.db_path, device_filter=self.device_filter)
         
         # Helper to bind click commands to widgets and show a hand cursor
         def bind_card(widget, callback):
@@ -1827,7 +1964,7 @@ class TrackerDashboard(ctk.CTk):
         lbl_donut.pack(pady=(12, 5))
         
         today = datetime.date.today().isoformat()
-        cat_durations = database.get_category_durations(self.db_path, today)
+        cat_durations = database.get_category_durations(self.db_path, today, device_filter=self.device_filter)
         donut = DonutChart(left_card, cat_durations, CATEGORY_COLORS, width=280, height=220)
         donut.pack(padx=20, pady=10, fill="both", expand=True)
         
@@ -1844,7 +1981,7 @@ class TrackerDashboard(ctk.CTk):
         lbl_bar.pack(pady=(12, 5))
         
         # Fetch weekly history totals
-        weekly_totals = database.get_last_7_days_totals(self.db_path)
+        weekly_totals = database.get_last_7_days_totals(self.db_path, device_filter=self.device_filter)
         barchart = BarChart(right_card, weekly_totals, bar_color=THEME['accent'], width=380, height=220)
         barchart.pack(padx=20, pady=10, fill="both", expand=True)
         
@@ -1868,8 +2005,8 @@ class TrackerDashboard(ctk.CTk):
         desc_top.pack(fill="x", padx=10, pady=(0, 10))
         
         # Fetch and list all-time apps
-        lifetime_apps = database.get_all_time_breakdown(self.db_path)
-        app_categories = database.get_app_categories(self.db_path)
+        lifetime_apps = database.get_all_time_breakdown(self.db_path, device_filter=self.device_filter)
+        app_categories = database.get_merged_app_categories(self.db_path, device_filter=self.device_filter)
         
         if lifetime_apps:
             max_lifetime_sec = lifetime_apps[0]['duration']
@@ -1909,8 +2046,8 @@ class TrackerDashboard(ctk.CTk):
         today = datetime.date.today().isoformat()
         
         # 1. Update Sidebar Stats Cards
-        today_total_sec = database.get_today_total_time(self.db_path, today)
-        daily_avg_sec = database.get_daily_average(self.db_path)
+        today_total_sec = database.get_today_total_time(self.db_path, today, device_filter=self.device_filter)
+        daily_avg_sec = database.get_daily_average(self.db_path, device_filter=self.device_filter)
         
         self.today_time_label.configure(text=format_duration(today_total_sec))
         self.avg_time_label.configure(text=format_duration(daily_avg_sec))
@@ -1931,10 +2068,10 @@ class TrackerDashboard(ctk.CTk):
             self.rendered_grid_container.grid_columnconfigure(0, weight=1)
             self.rendered_grid_container.grid_columnconfigure(1, weight=1)
             
-            app_breakdown = database.get_today_app_breakdown(self.db_path, today)
-            app_categories = database.get_app_categories(self.db_path)
-            cat_durations = database.get_category_durations(self.db_path, today)
-            track_details_map = database.get_track_details_map(self.db_path)
+            app_breakdown = database.get_today_app_breakdown(self.db_path, today, device_filter=self.device_filter)
+            app_categories = database.get_merged_app_categories(self.db_path, device_filter=self.device_filter)
+            cat_durations = database.get_category_durations(self.db_path, today, device_filter=self.device_filter)
+            track_details_map = database.get_merged_track_details_map(self.db_path, device_filter=self.device_filter)
             
             grouped_apps = {
                 'Productivity': [],
@@ -2037,7 +2174,7 @@ class TrackerDashboard(ctk.CTk):
                 row.destroy()
             self.rendered_browser_rows.clear()
             
-            browser_highlights = database.get_browser_highlights(self.db_path, today)
+            browser_highlights = database.get_browser_highlights(self.db_path, today, device_filter=self.device_filter)
             if browser_highlights:
                 total_browser_sec = sum(b['duration'] for b in browser_highlights)
                 max_browser_sec = browser_highlights[0]['duration']
@@ -2206,7 +2343,13 @@ class TrackerDashboard(ctk.CTk):
 
     def hide_window(self):
         """Hide the window instead of destroying/quitting."""
+        if sys.platform == "darwin":
+            try:
+                self.attributes("-topmost", False)
+            except Exception:
+                pass
         self.withdraw()
+        self.update_idletasks()
 
     def run_update_check(self, quiet=True):
         """Start the update check in a background thread to prevent UI freezing."""
@@ -2220,7 +2363,7 @@ class TrackerDashboard(ctk.CTk):
         import webbrowser
         import tkinter.messagebox as messagebox
         
-        current_version = "v1.0.6"
+        current_version = "v1.0.7"
         url = "https://api.github.com/repos/hp1user/tracker/releases/latest"
         req = urllib.request.Request(
             url, 
@@ -2228,7 +2371,7 @@ class TrackerDashboard(ctk.CTk):
         )
         
         def parse_version(v):
-            """Parse 'v1.0.6' into comparable tuple (1, 0, 6)."""
+            """Parse 'v1.0.7' into comparable tuple (1, 0, 7)."""
             try:
                 return tuple(int(x) for x in v.lstrip("v").split("."))
             except Exception:
@@ -2393,3 +2536,127 @@ class TrackerDashboard(ctk.CTk):
             self.after(3000, lambda: self.goals_status_lbl.configure(text=""))
         except Exception as e:
             self.goals_status_lbl.configure(text=f"❌ Error updating goals: {e}", text_color="#ef4444")
+
+    def _refresh_device_filter_options(self):
+        """Populate the sidebar device dropdown with All Devices, this device, and synced devices."""
+        local_dev = cloud_sync.get_device_info()
+        local_label = f"{local_dev['device_name']} (This)"
+        options = ["All Devices", local_label]
+        mapping = {"All Devices": "all", local_label: "local"}
+
+        for rem in database.get_remote_devices(self.db_path):
+            label = rem["device_name"]
+            if label in mapping:
+                label = f"{label} ({rem['platform']})"
+            options.append(label)
+            mapping[label] = rem["device_id"]
+
+        self.device_filter_map = mapping
+        self.device_filter_menu.configure(values=options)
+
+        current_label = next(
+            (lbl for lbl, val in mapping.items() if val == self.device_filter),
+            "All Devices",
+        )
+        if current_label == "All Devices":
+            self.device_filter = "all"
+        self.device_filter_menu.set(current_label)
+
+    def _save_device_name(self):
+        """Save custom device name and sync to Google Drive if connected."""
+        new_name = self.device_name_entry.get().strip()
+        if not new_name:
+            return
+        cloud_sync.set_device_name(new_name)
+        self._refresh_device_filter_options()
+        if cloud_sync.is_connected():
+            self._run_cloud_sync_async(manual=True)
+        elif hasattr(self, "gdrive_status_label") and self.gdrive_status_label.winfo_exists():
+            self.gdrive_status_label.configure(
+                text=f"Device name saved as '{new_name}'. Connect Google Drive to sync.",
+                text_color="#10b981",
+            )
+
+    def _on_device_filter_change(self, choice):
+        """Switch dashboard view between All Devices, this device, or any synced device."""
+        self.device_filter = self.device_filter_map.get(choice, "all")
+        self.expanded_apps.clear()
+        self.refresh_data()
+        if self.view_selector.get() == "History & Reports":
+            self.build_history_tab()
+
+    def _manual_sync_and_refresh(self):
+        """Flush local tracker buffer, refresh UI, and trigger Google Drive sync if connected."""
+        if self.tracker:
+            self.tracker.commit_buffer_to_db()
+        self.refresh_data()
+        if cloud_sync.is_connected():
+            self._run_cloud_sync_async(manual=True)
+
+    def _schedule_cloud_sync(self):
+        """Run Google Drive sync once per hour while connected."""
+        if cloud_sync.is_connected():
+            self._run_cloud_sync_async(manual=False)
+        self.after(cloud_sync.SYNC_INTERVAL_SECONDS * 1000, self._schedule_cloud_sync)
+
+    def _run_cloud_sync_async(self, manual=False):
+        """Run cloud_sync.sync_now on a background thread and refresh UI when done."""
+        if self._sync_in_progress:
+            return
+        self._sync_in_progress = True
+
+        if manual and hasattr(self, "gdrive_status_label") and self.gdrive_status_label.winfo_exists():
+            self.gdrive_status_label.configure(text="Syncing with Google Drive...", text_color="#3b82f6")
+
+        def worker():
+            if self.tracker:
+                self.tracker.commit_buffer_to_db()
+            ok, msg = cloud_sync.sync_now(self.db_path)
+
+            def on_done():
+                self._sync_in_progress = False
+                self._refresh_device_filter_options()
+                if ok:
+                    self.refresh_data()
+                    if self.view_selector.get() == "History & Reports":
+                        self.build_history_tab()
+                if self.view_selector.get() == "Settings":
+                    self.build_settings_tab()
+                elif manual and not ok:
+                    from tkinter import messagebox
+                    messagebox.showerror("Google Drive Sync Error", msg)
+
+            self.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _connect_google_drive(self):
+        """Start browser OAuth2 login in a background thread."""
+        if hasattr(self, "gdrive_status_label") and self.gdrive_status_label.winfo_exists():
+            self.gdrive_status_label.configure(
+                text="Waiting for Google sign-in in your browser...",
+                text_color="#3b82f6",
+            )
+
+        def worker():
+            ok, info = cloud_sync.connect_google_drive()
+
+            def on_done():
+                if ok:
+                    self.build_settings_tab()
+                    self._run_cloud_sync_async(manual=True)
+                else:
+                    if hasattr(self, "gdrive_status_label") and self.gdrive_status_label.winfo_exists():
+                        self.gdrive_status_label.configure(
+                            text=f"Sign-in failed: {info}",
+                            text_color="#ef4444",
+                        )
+
+            self.after(0, on_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _disconnect_google_drive(self):
+        """Disconnect Google Drive sync."""
+        cloud_sync.disconnect_google_drive()
+        self.build_settings_tab()

@@ -1,8 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
 import sys
 from PyInstaller.utils.hooks import collect_all
 
 datas = [('Assets', 'Assets')]
+if os.path.exists('google_oauth.json'):
+    datas.append(('google_oauth.json', '.'))
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('customtkinter')
@@ -61,7 +64,7 @@ if sys.platform == 'darwin':
         bundle_identifier='com.wofstudioz.timetracker',
         info_plist={
             'CFBundleDisplayName': 'WofstudioZ Time Tracker',
-            'CFBundleShortVersionString': '1.0.6',
+            'CFBundleShortVersionString': '1.0.7',
             'NSHighResolutionCapable': True,
             'LSUIElement': True,
         },

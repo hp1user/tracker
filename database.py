@@ -1,6 +1,23 @@
 import sqlite3
 import os
 import re
+import sys
+
+def _get_local_platform():
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform == "win32":
+        return "windows"
+    return "linux"
+
+def canonical_app_name(exe_name, normalize_cross_platform=False):
+    """Normalize executable/app names across Windows (.exe) and macOS."""
+    if not exe_name:
+        return ""
+    name = exe_name.strip()
+    if normalize_cross_platform and name.lower().endswith(".exe"):
+        return name[:-4]
+    return name
 
 def get_db_connection(db_path):
     """Establish and return a connection to the SQLite database."""
@@ -53,6 +70,23 @@ def init_db(db_path):
             columns = [info[1] for info in cursor.fetchall()]
             if "track_details" not in columns:
                 conn.execute("ALTER TABLE app_categories ADD COLUMN track_details INTEGER DEFAULT 0")
+
+            # Remote device usage cache (populated by Google Drive sync)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS remote_usage (
+                    device_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    device_name TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    exe_name TEXT NOT NULL,
+                    window_title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    track_details INTEGER DEFAULT 0,
+                    duration_seconds INTEGER NOT NULL,
+                    PRIMARY KEY (device_id, date, exe_name, window_title)
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_remote_usage_date ON remote_usage(date)")
                 
             # Migrate any existing "Unsaved" window titles to ""
             migrate_unsaved_records(conn)
@@ -98,76 +132,162 @@ def save_usage(db_path, records):
     finally:
         conn.close()
 
-def get_today_total_time(db_path, date_str):
-    """Return total time spent today in seconds (only manually added/categorized apps)."""
+def _has_remote_usage(conn):
+    row = conn.execute("SELECT 1 FROM remote_usage LIMIT 1").fetchone()
+    return row is not None
+
+def has_remote_data(db_path):
+    """Return True if any synced remote device usage exists in the database."""
     conn = get_db_connection(db_path)
     try:
-        row = conn.execute("""
-            SELECT SUM(u.duration_seconds) as total 
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE u.date = ? AND c.category IN ('Productivity', 'Entertainment', 'Distraction')
-        """, (date_str,)).fetchone()
-        return row['total'] if row and row['total'] is not None else 0
+        return _has_remote_usage(conn)
     finally:
         conn.close()
 
-def get_today_app_breakdown(db_path, date_str):
-    """Return a list of dicts for app usage breakdown (only manually added/categorized apps)"""
+def get_remote_devices(db_path):
+    """Return a list of distinct synced remote devices: [{'device_id', 'device_name', 'platform'}]."""
     conn = get_db_connection(db_path)
     try:
         rows = conn.execute("""
-            SELECT u.exe_name, SUM(u.duration_seconds) as duration
+            SELECT DISTINCT device_id, device_name, platform
+            FROM remote_usage
+            ORDER BY device_name ASC
+        """).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+def _fetch_merged_usage_rows(conn, device_filter="all", date_str=None, min_date=None, date_like=None):
+    """Fetch combined local + remote usage rows filtered by device ('all', 'local', platform, or device_id)."""
+    local_plat = _get_local_platform()
+    if device_filter == "all":
+        include_local = True
+        include_remote = True
+    elif device_filter == "local":
+        include_local = True
+        include_remote = False
+    elif device_filter in ("windows", "macos"):
+        include_local = (local_plat == device_filter)
+        include_remote = True
+    else:
+        # Specific remote device_id
+        include_local = False
+        include_remote = True
+
+    where_parts = ["c.category IN ('Productivity', 'Entertainment', 'Distraction')"]
+    params = []
+    if date_str:
+        where_parts.append("u.date = ?")
+        params.append(date_str)
+    if min_date:
+        where_parts.append("u.date >= ?")
+        params.append(min_date)
+    if date_like:
+        where_parts.append("u.date LIKE ?")
+        params.append(date_like)
+
+    rows = []
+    if include_local:
+        local_sql = f"""
+            SELECT u.date, u.exe_name, u.window_title, c.category,
+                   COALESCE(c.track_details, 0) as track_details, u.duration_seconds
             FROM app_usage u
             JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE u.date = ? AND c.category IN ('Productivity', 'Entertainment', 'Distraction')
-            GROUP BY u.exe_name
-            ORDER BY duration DESC
-        """, (date_str,)).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        conn.close()
+            WHERE {' AND '.join(where_parts)}
+        """
+        rows.extend(conn.execute(local_sql, params).fetchall())
 
-def get_daily_average(db_path):
-    """Return the daily average usage in seconds across all logged days (only manually added/categorized apps)."""
+    if include_remote:
+        r_where = ["r.category IN ('Productivity', 'Entertainment', 'Distraction')"]
+        r_params = []
+        if device_filter in ("windows", "macos"):
+            r_where.append("r.platform = ?")
+            r_params.append(device_filter)
+        elif device_filter not in ("all", "local"):
+            r_where.append("r.device_id = ?")
+            r_params.append(device_filter)
+        if date_str:
+            r_where.append("r.date = ?")
+            r_params.append(date_str)
+        if min_date:
+            r_where.append("r.date >= ?")
+            r_params.append(min_date)
+        if date_like:
+            r_where.append("r.date LIKE ?")
+            r_params.append(date_like)
+
+        remote_sql = f"""
+            SELECT r.date, r.exe_name, r.window_title, r.category,
+                   COALESCE(r.track_details, 0) as track_details, r.duration_seconds
+            FROM remote_usage r
+            WHERE {' AND '.join(r_where)}
+        """
+        rows.extend(conn.execute(remote_sql, r_params).fetchall())
+
+    return rows
+
+def _aggregate_by_app(rows, normalize_cross_platform=False):
+    """Aggregate usage rows by app name, preserving display casing."""
+    totals = {}
+    display_names = {}
+    for row in rows:
+        norm = canonical_app_name(row['exe_name'], normalize_cross_platform)
+        key = norm.lower() if normalize_cross_platform else norm
+        if key not in display_names:
+            display_names[key] = norm
+        totals[key] = totals.get(key, 0) + row['duration_seconds']
+    result = [{'exe_name': display_names[k], 'duration': d} for k, d in totals.items()]
+    result.sort(key=lambda x: x['duration'], reverse=True)
+    return result
+
+def get_today_total_time(db_path, date_str, device_filter="all"):
+    """Return total time spent on date_str in seconds."""
     conn = get_db_connection(db_path)
     try:
-        row = conn.execute("""
-            SELECT AVG(daily_sum) as avg_duration FROM (
-                SELECT u.date, SUM(u.duration_seconds) as daily_sum
-                FROM app_usage u
-                JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-                WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-                GROUP BY u.date
-            )
-        """).fetchone()
-        return round(row['avg_duration']) if row and row['avg_duration'] is not None else 0
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_str=date_str)
+        return sum(r['duration_seconds'] for r in rows)
     finally:
         conn.close()
 
-def get_browser_highlights(db_path, date_str):
+def get_today_app_breakdown(db_path, date_str, device_filter="all"):
+    """Return a list of dicts for app usage breakdown."""
+    conn = get_db_connection(db_path)
+    try:
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_str=date_str)
+        return _aggregate_by_app(rows, normalize_cross_platform=normalize)
+    finally:
+        conn.close()
+
+def get_daily_average(db_path, device_filter="all"):
+    """Return the daily average usage in seconds across all logged days."""
+    conn = get_db_connection(db_path)
+    try:
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter)
+        if not rows:
+            return 0
+        by_day = {}
+        for r in rows:
+            by_day[r['date']] = by_day.get(r['date'], 0) + r['duration_seconds']
+        return round(sum(by_day.values()) / len(by_day))
+    finally:
+        conn.close()
+
+def get_browser_highlights(db_path, date_str, device_filter="all"):
     """
     Return platform-specific highlights for browser usage.
     Looks for major platforms (YouTube, GitHub, etc.) inside browser window titles.
     """
-    browser_exes = (
+    browser_exes = {
         'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe',
         'opera.exe', 'operagx.exe', 'opera gx.exe', 'vivaldi.exe', 'arc.exe',
         'google chrome', 'safari', 'microsoft edge', 'firefox',
         'brave browser', 'opera', 'opera gx', 'vivaldi', 'arc',
-    )
+    }
     conn = get_db_connection(db_path)
     try:
-        query = f"""
-            SELECT u.window_title, u.duration_seconds
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE u.date = ? 
-              AND c.category IN ('Productivity', 'Entertainment', 'Distraction')
-              AND LOWER(u.exe_name) IN ({','.join(['?']*len(browser_exes))})
-        """
-        rows = conn.execute(query, (date_str, *browser_exes)).fetchall()
-        
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_str=date_str)
+
         platforms = {
             'YouTube': 0,
             'GitHub': 0,
@@ -177,12 +297,14 @@ def get_browser_highlights(db_path, date_str):
             'Google Search': 0,
             'Gmail': 0
         }
-        
+
         for row in rows:
+            if row['exe_name'].lower() not in browser_exes:
+                continue
             title = row['window_title']
             dur = row['duration_seconds']
             title_lower = title.lower()
-            
+
             matched = False
             for platform in platforms:
                 keyword = platform.lower()
@@ -190,7 +312,7 @@ def get_browser_highlights(db_path, date_str):
                     platforms[platform] += dur
                     matched = True
                     break
-                    
+
             if not matched and 'google' in title_lower and 'search' in title_lower:
                 platforms['Google Search'] += dur
                 
@@ -251,18 +373,11 @@ def set_app_category(db_path, exe_name, category):
     finally:
         conn.close()
 
-def get_category_durations(db_path, date_str):
-    """Get the total tracking duration spent today per category."""
+def get_category_durations(db_path, date_str, device_filter="all"):
+    """Get the total tracking duration spent on date_str per category."""
     conn = get_db_connection(db_path)
     try:
-        rows = conn.execute("""
-            SELECT c.category, SUM(u.duration_seconds) as duration
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE u.date = ? AND c.category IN ('Productivity', 'Entertainment', 'Distraction')
-            GROUP BY c.category
-        """, (date_str,)).fetchall()
-        
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_str=date_str)
         result = {
             'Productivity': 0,
             'Entertainment': 0,
@@ -272,7 +387,7 @@ def get_category_durations(db_path, date_str):
         for row in rows:
             cat = row['category']
             if cat in result:
-                result[cat] += row['duration']
+                result[cat] += row['duration_seconds']
         return result
     finally:
         conn.close()
@@ -286,120 +401,90 @@ def get_all_tracked_apps(db_path):
     finally:
         conn.close()
 
-def get_weekly_average(db_path):
-    """Return the average daily screen time (only manually added/categorized apps) over the last 7 days."""
+def get_weekly_average(db_path, device_filter="all"):
+    """Return the average daily screen time over the last 7 days."""
+    import datetime
+    cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
     conn = get_db_connection(db_path)
     try:
-        row = conn.execute("""
-            SELECT AVG(daily_sum) as avg_duration FROM (
-                SELECT u.date, SUM(u.duration_seconds) as daily_sum
-                FROM app_usage u
-                JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-                WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-                  AND u.date >= date('now', 'localtime', '-7 days')
-                GROUP BY u.date
-            )
-        """).fetchone()
-        return round(row['avg_duration']) if row and row['avg_duration'] is not None else 0
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, min_date=cutoff)
+        if not rows:
+            return 0
+        by_day = {}
+        for r in rows:
+            by_day[r['date']] = by_day.get(r['date'], 0) + r['duration_seconds']
+        return round(sum(by_day.values()) / len(by_day))
     finally:
         conn.close()
 
-def get_all_time_total(db_path):
+def get_all_time_total(db_path, device_filter="all"):
     """Return the total screen time in seconds across all recorded data for tracked categories."""
     conn = get_db_connection(db_path)
     try:
-        row = conn.execute("""
-            SELECT SUM(u.duration_seconds) as total
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-        """).fetchone()
-        return row['total'] if row and row['total'] is not None else 0
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter)
+        return sum(r['duration_seconds'] for r in rows)
     finally:
         conn.close()
 
 
-def get_all_time_breakdown(db_path):
+def get_all_time_breakdown(db_path, device_filter="all"):
     """Return all tracked applications and their cumulative usage totals across all recorded dates."""
     conn = get_db_connection(db_path)
     try:
-        rows = conn.execute("""
-            SELECT u.exe_name, SUM(u.duration_seconds) as duration
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-            GROUP BY u.exe_name
-            ORDER BY duration DESC
-        """).fetchall()
-        return [dict(row) for row in rows]
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter)
+        return _aggregate_by_app(rows, normalize_cross_platform=normalize)
     finally:
         conn.close()
 
 
-def get_monthly_total(db_path):
-    """Return the total screen time in seconds spent in the current month (only manually added/categorized apps)."""
+def get_monthly_total(db_path, device_filter="all"):
+    """Return the total screen time in seconds spent in the current month."""
+    import datetime
+    month_start = datetime.date.today().replace(day=1).isoformat()
     conn = get_db_connection(db_path)
     try:
-        row = conn.execute("""
-            SELECT SUM(u.duration_seconds) as total
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-              AND u.date >= date('now', 'localtime', 'start of month')
-        """).fetchone()
-        return row['total'] if row and row['total'] is not None else 0
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, min_date=month_start)
+        return sum(r['duration_seconds'] for r in rows)
     finally:
         conn.close()
 
-def get_monthly_breakdown(db_path):
-    """Return the top 5 applications spent in the current month (only manually added/categorized apps)."""
+def get_monthly_breakdown(db_path, device_filter="all"):
+    """Return the top 5 applications spent in the current month."""
+    import datetime
+    month_start = datetime.date.today().replace(day=1).isoformat()
     conn = get_db_connection(db_path)
     try:
-        rows = conn.execute("""
-            SELECT u.exe_name, SUM(u.duration_seconds) as duration
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-              AND u.date >= date('now', 'localtime', 'start of month')
-            GROUP BY u.exe_name
-            ORDER BY duration DESC
-            LIMIT 5
-        """).fetchall()
-        return [dict(row) for row in rows]
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, min_date=month_start)
+        return _aggregate_by_app(rows, normalize_cross_platform=normalize)[:5]
     finally:
         conn.close()
 
-def get_daily_totals_for_month(db_path, year, month):
-    """Retrieve daily screen time sums (only manually added/categorized apps) for a given calendar month."""
+def get_daily_totals_for_month(db_path, year, month, device_filter="all"):
+    """Retrieve daily screen time sums for a given calendar month."""
     conn = get_db_connection(db_path)
     prefix = f"{year:04d}-{month:02d}-%"
     try:
-        rows = conn.execute("""
-            SELECT u.date, SUM(u.duration_seconds) as duration
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-              AND u.date LIKE ?
-            GROUP BY u.date
-        """, (prefix,)).fetchall()
-        return {row['date']: row['duration'] for row in rows}
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_like=prefix)
+        totals = {}
+        for r in rows:
+            totals[r['date']] = totals.get(r['date'], 0) + r['duration_seconds']
+        return totals
     finally:
         conn.close()
 
-def get_last_7_days_totals(db_path):
-    """Retrieve daily screen time sums (only manually added/categorized apps) for the last 7 calendar days."""
+def get_last_7_days_totals(db_path, device_filter="all"):
+    """Retrieve daily screen time sums for the last 7 calendar days."""
+    import datetime
+    cutoff = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
     conn = get_db_connection(db_path)
     try:
-        rows = conn.execute("""
-            SELECT u.date, SUM(u.duration_seconds) as duration
-            FROM app_usage u
-            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
-            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
-              AND u.date >= date('now', 'localtime', '-7 days')
-            GROUP BY u.date
-            ORDER BY u.date ASC
-        """).fetchall()
-        return [dict(row) for row in rows]
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, min_date=cutoff)
+        totals = {}
+        for r in rows:
+            totals[r['date']] = totals.get(r['date'], 0) + r['duration_seconds']
+        return [{'date': d, 'duration': totals[d]} for d in sorted(totals.keys())]
     finally:
         conn.close()
 
@@ -421,6 +506,7 @@ def clear_all_data(db_path):
     try:
         with conn:
             conn.execute("DELETE FROM app_usage")
+            conn.execute("DELETE FROM remote_usage")
             conn.execute("DELETE FROM settings")
             conn.execute("DELETE FROM app_categories")
             conn.execute("VACUUM")
@@ -648,32 +734,22 @@ def cleanup_anomalous_durations(conn):
     except Exception as e:
         print(f"[Database] Error running cleanup_anomalous_durations: {e}")
 
-def get_project_breakdown_for_app(db_path, date_str, exe_name):
-    """Retrieve durations grouped by parsed project/file names for a specific app.
-
-    If date_str is provided, only that day is used. Otherwise, the query aggregates all
-    recorded history for that executable up to the present.
-    """
+def get_project_breakdown_for_app(db_path, date_str, exe_name, device_filter="all"):
+    """Retrieve durations grouped by parsed project/file names for a specific app."""
     conn = get_db_connection(db_path)
     try:
-        if date_str:
-            rows = conn.execute("""
-                SELECT window_title, duration_seconds
-                FROM app_usage
-                WHERE date = ? AND LOWER(exe_name) = LOWER(?)
-            """, (date_str, exe_name)).fetchall()
-        else:
-            rows = conn.execute("""
-                SELECT window_title, duration_seconds
-                FROM app_usage
-                WHERE LOWER(exe_name) = LOWER(?)
-            """, (exe_name,)).fetchall()
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter, date_str=date_str)
+        target_key = canonical_app_name(exe_name, normalize).lower()
 
         project_durations = {}
         for row in rows:
+            row_key = canonical_app_name(row['exe_name'], normalize).lower()
+            if row_key != target_key:
+                continue
             title = row['window_title']
             dur = row['duration_seconds']
-            project = extract_project_name(exe_name, title)
+            project = extract_project_name(row['exe_name'], title)
             if project == "Unsaved":
                 continue
             project_durations[project] = project_durations.get(project, 0) + dur
@@ -681,5 +757,112 @@ def get_project_breakdown_for_app(db_path, date_str, exe_name):
         result = [{'project_name': p, 'duration': d} for p, d in project_durations.items()]
         result.sort(key=lambda x: x['duration'], reverse=True)
         return result
+    finally:
+        conn.close()
+
+def get_merged_app_categories(db_path, device_filter="all"):
+    """Return {lowercase_app_name: category} combining local and synced remote apps."""
+    conn = get_db_connection(db_path)
+    try:
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter)
+        merged = {}
+        for row in rows:
+            key = canonical_app_name(row['exe_name'], normalize).lower()
+            if key not in merged:
+                merged[key] = row['category']
+        # Also include local categories with no usage yet
+        for r in conn.execute("SELECT exe_name, category FROM app_categories").fetchall():
+            key = canonical_app_name(r['exe_name'], normalize).lower()
+            merged.setdefault(key, r['category'])
+        return merged
+    finally:
+        conn.close()
+
+def get_merged_track_details_map(db_path, device_filter="all"):
+    """Return {lowercase_app_name: bool} combining local and synced remote track_details flags."""
+    conn = get_db_connection(db_path)
+    try:
+        normalize = _has_remote_usage(conn)
+        rows = _fetch_merged_usage_rows(conn, device_filter=device_filter)
+        merged = {}
+        for row in rows:
+            key = canonical_app_name(row['exe_name'], normalize).lower()
+            if row['track_details']:
+                merged[key] = True
+            else:
+                merged.setdefault(key, False)
+        for r in conn.execute("SELECT exe_name, track_details FROM app_categories").fetchall():
+            key = canonical_app_name(r['exe_name'], normalize).lower()
+            if r['track_details']:
+                merged[key] = True
+            else:
+                merged.setdefault(key, False)
+        return merged
+    finally:
+        conn.close()
+
+def export_local_snapshot(db_path, device_info):
+    """Export local categorized usage records into a JSON-serializable snapshot dict."""
+    import datetime
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("""
+            SELECT u.date, u.exe_name, u.window_title, c.category,
+                   COALESCE(c.track_details, 0) as track_details, u.duration_seconds
+            FROM app_usage u
+            JOIN app_categories c ON LOWER(u.exe_name) = LOWER(c.exe_name)
+            WHERE c.category IN ('Productivity', 'Entertainment', 'Distraction')
+        """).fetchall()
+        return {
+            "schema_version": 1,
+            "device_id": device_info["device_id"],
+            "device_name": device_info["device_name"],
+            "platform": device_info["platform"],
+            "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "usage": [dict(r) for r in rows],
+        }
+    finally:
+        conn.close()
+
+def import_remote_snapshots(db_path, snapshots):
+    """Replace remote_usage cache with downloaded snapshots from other devices."""
+    conn = get_db_connection(db_path)
+    try:
+        with conn:
+            conn.execute("DELETE FROM remote_usage")
+            records = []
+            for snap in snapshots:
+                dev_id = snap.get("device_id")
+                plat = snap.get("platform", "unknown")
+                dev_name = snap.get("device_name", dev_id or "remote")
+                if not dev_id:
+                    continue
+                for item in snap.get("usage", []):
+                    dur = int(item.get("duration_seconds", 0))
+                    if dur <= 0:
+                        continue
+                    records.append((
+                        dev_id,
+                        plat,
+                        dev_name,
+                        item["date"],
+                        item["exe_name"],
+                        item.get("window_title", ""),
+                        item.get("category", "Uncategorized"),
+                        int(bool(item.get("track_details", 0))),
+                        dur,
+                    ))
+            if records:
+                conn.executemany("""
+                    INSERT INTO remote_usage
+                        (device_id, platform, device_name, date, exe_name, window_title, category, track_details, duration_seconds)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(device_id, date, exe_name, window_title)
+                    DO UPDATE SET
+                        duration_seconds = excluded.duration_seconds,
+                        category = excluded.category,
+                        track_details = excluded.track_details
+                """, records)
     finally:
         conn.close()

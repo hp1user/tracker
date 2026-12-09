@@ -17,8 +17,10 @@ dist/
 *.db-journal
 *.db-wal
 
-# Local configurations / logs
+# Local configurations / logs / OAuth credentials
 config.json
+google_oauth.json
+client_secret*.json
 *.log
 
 # Virtual environments
