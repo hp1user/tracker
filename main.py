@@ -1,55 +1,11 @@
 import os
 import sys
 import json
-import ctypes
-from ctypes import wintypes
 import database
+from platform_utils import check_single_instance, get_config_path
 from tracker import WindowTracker
-from tray import SystemTrayApp
+from tray import SystemTrayApp, run_tray_helper
 from ui import TrackerDashboard
-
-# Global reference to keep the mutex handle alive
-_mutex_handle = None
-
-def check_single_instance():
-    """Ensure that only one instance of the application runs at a time."""
-    global _mutex_handle
-    try:
-        CreateMutexW = ctypes.windll.kernel32.CreateMutexW
-        CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        CreateMutexW.restype = wintypes.HANDLE
-
-        GetLastError = ctypes.windll.kernel32.GetLastError
-        GetLastError.argtypes = []
-        GetLastError.restype = wintypes.DWORD
-
-        mutex_name = "Local\\WofstudioZTimeTrackerMutex"
-        _mutex_handle = CreateMutexW(None, True, mutex_name)
-        last_error = GetLastError()
-
-        ERROR_ALREADY_EXISTS = 183
-        if last_error == ERROR_ALREADY_EXISTS:
-            # Show a message box indicating that the application is already running
-            ctypes.windll.user32.MessageBoxW(
-                0, 
-                "Time Tracker is already running.", 
-                "Time Tracker", 
-                0x40 | 0x0  # MB_ICONINFORMATION | MB_OK
-            )
-            return False
-    except Exception as e:
-        print(f"[Main] Error checking single instance: {e}")
-    return True
-
-
-def get_config_path():
-    """Resolve the configuration file path inside Local AppData."""
-    app_data_dir = os.path.join(
-        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), 
-        "LocalTimeTracker"
-    )
-    os.makedirs(app_data_dir, exist_ok=True)
-    return os.path.join(app_data_dir, "config.json")
 
 def load_db_folder():
     """Load the saved database folder or default to Documents/LocalTimeTracker."""
@@ -69,6 +25,10 @@ def load_db_folder():
     return default_folder
 
 def main():
+    if "--tray-helper" in sys.argv:
+        run_tray_helper()
+        sys.exit(0)
+
     if not check_single_instance():
         sys.exit(0)
 
@@ -82,11 +42,14 @@ def main():
     # Initialize components
     tracker = WindowTracker(db_path)
     
-    # Define notification callback (resolves tray dynamically from outer scope)
+    # Define notification callback (resolves tray dynamically via mutable holder)
+    tray_holder = [None]
+
     def notify_user(message, title="WofstudioZ Time Tracker"):
         try:
-            if 'tray' in locals() and tray and tray.icon:
-                tray.icon.notify(message, title)
+            tray_obj = tray_holder[0]
+            if tray_obj and tray_obj.icon:
+                tray_obj.icon.notify(message, title)
             else:
                 print(f"[Notification] {title}: {message}")
         except Exception as e:
@@ -114,6 +77,7 @@ def main():
 
     # Initialize and start system tray
     tray = SystemTrayApp(on_open_dashboard=show_dashboard, on_quit=quit_application)
+    tray_holder[0] = tray
     tray.start()
     
     # Start background tracker

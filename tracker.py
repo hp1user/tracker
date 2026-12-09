@@ -1,14 +1,16 @@
 import time
 import datetime
 import threading
-import ctypes
 import os
+import sys
 import sqlite3
-import win32gui
-import win32process
 import psutil
 
 from database import save_usage, get_setting
+from platform_utils import (
+    get_idle_duration as platform_get_idle_duration,
+    get_foreground_window_info as platform_get_foreground_window_info,
+)
 
 def split_time_interval_by_days(start_ts, end_ts):
     """
@@ -94,76 +96,42 @@ class WindowTracker:
 
     def get_idle_duration(self):
         """Return the idle duration in seconds since last user input."""
-        class LASTINPUTINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
-            
-        lii = LASTINPUTINFO()
-        lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
-        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-            try:
-                # 32-bit tick subtraction modulo 2^32 handles wrap-around smoothly
-                tick32 = ctypes.windll.kernel32.GetTickCount()
-                diff_millis = ctypes.c_uint(tick32 - lii.dwTime).value
-                return diff_millis / 1000.0
-            except Exception:
-                return 0.0
-        return 0.0
+        return platform_get_idle_duration()
 
     def get_active_window_info(self):
-        """Get the executable name and window title of the foreground window."""
-        hwnd = win32gui.GetForegroundWindow()
-        if not hwnd:
+        """Get the executable/app name and window title of the foreground window."""
+        pid, exe_name, title = platform_get_foreground_window_info(self.process_cache)
+        if not pid or not exe_name:
             return None, None
-            
-        # If the window is minimized (iconic), do not track it
-        if win32gui.IsIconic(hwnd):
-            return None, None
-            
-        # Extract title
-        title = win32gui.GetWindowText(hwnd)
-        if not title:
-            title = "System/Background Process"
-            
-        # Get process ID
-        _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        if pid == 0:
-            return None, None
-            
-        # Get exe name from cache or look it up
-        exe_name = "Unknown"
-        if pid in self.process_cache:
-            exe_name = self.process_cache[pid]
-        else:
-            try:
-                proc = psutil.Process(pid)
-                exe_name = proc.name()
-                self.process_cache[pid] = exe_name
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                exe_name = "System Process"
-                
-        # Clean process cache occasionally to avoid memory leaks
-        if len(self.process_cache) > 200:
-            self.process_cache.clear()
-            
+
         exe_lower = exe_name.lower()
         if exe_lower not in self.tracked_apps_categories:
-            default_excluded = {"explorer.exe", "timetracker.exe", "python.exe", "pythonw.exe", "lockapp.exe", "logonui.exe"}
-            if exe_lower in default_excluded:
-                return None, None
-                
-            ancestor_name = self.find_tracked_ancestor(pid)
-            if ancestor_name:
-                category = self.tracked_apps_categories[ancestor_name]
-                try:
-                    import database
-                    database.set_app_category(self.db_path, exe_lower, category)
-                    self.tracked_apps_categories[exe_lower] = category
-                    print(f"[Tracker] Automatically added child app: {exe_name} -> {category} (launched by {ancestor_name})")
-                except Exception as e:
-                    print(f"[Tracker] Error auto-categorizing child app {exe_name}: {e}")
+            # Compatibility: if an app was previously saved with ".exe" on macOS, match it too
+            if sys.platform == "darwin" and f"{exe_lower}.exe" in self.tracked_apps_categories:
+                exe_name = f"{exe_lower}.exe"
+                exe_lower = exe_name
             else:
-                return None, None
-            
+                default_excluded = {
+                    "explorer.exe", "timetracker.exe", "python.exe", "pythonw.exe",
+                    "lockapp.exe", "logonui.exe",
+                    "timetracker", "python", "python3", "loginwindow", "screensaverengine",
+                }
+                if exe_lower in default_excluded:
+                    return None, None
+
+                ancestor_name = self.find_tracked_ancestor(pid)
+                if ancestor_name:
+                    category = self.tracked_apps_categories[ancestor_name]
+                    try:
+                        import database
+                        database.set_app_category(self.db_path, exe_lower, category)
+                        self.tracked_apps_categories[exe_lower] = category
+                        print(f"[Tracker] Automatically added child app: {exe_name} -> {category} (launched by {ancestor_name})")
+                    except Exception as e:
+                        print(f"[Tracker] Error auto-categorizing child app {exe_name}: {e}")
+                else:
+                    return None, None
+
         return exe_name, title
 
     def find_tracked_ancestor(self, pid):
@@ -179,7 +147,10 @@ class WindowTracker:
                 parent_name = parent.name().lower()
                 
                 # Ignore common system/host shells as launcher ancestors
-                if parent_name in {"explorer.exe", "services.exe", "svchost.exe", "cmd.exe", "powershell.exe"}:
+                if parent_name in {
+                    "explorer.exe", "services.exe", "svchost.exe", "cmd.exe", "powershell.exe",
+                    "launchd", "zsh", "bash", "sh", "loginwindow",
+                }:
                     break
                     
                 if parent_name in self.tracked_apps_categories:

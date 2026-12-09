@@ -4,19 +4,34 @@ import shutil
 import json
 import tkinter as tk
 import calendar
-import winreg
 import sys
 import customtkinter as ctk
 import database
-import win32gui
-import win32process
 import psutil
 from PIL import ImageTk
 from tray import create_tray_icon_image
+from platform_utils import (
+    get_open_window_exes,
+    get_startup_label,
+    is_startup_enabled,
+    set_startup_enabled,
+    get_config_path,
+)
 
 # Configure customtkinter colors and themes
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
+
+# Tcl/Tk 9.0 returns "" instead of "none" for an empty Menu's "end" index,
+# which breaks CTkOptionMenu/DropdownMenu initialization in tkinter.Menu.index().
+if tk.TkVersion >= 9.0:
+    def _tk9_menu_index(self, index):
+        i = self.tk.call(self._w, "index", index)
+        if i in ("none", ""):
+            return None
+        return self.tk.getint(i)
+
+    tk.Menu.index = _tk9_menu_index
 
 # Modern Premium Theme Color Palette (Zinc & Violet Theme)
 THEME = {
@@ -72,33 +87,7 @@ def format_duration(seconds):
         
     return " ".join(parts)
 
-def get_open_window_exes():
-    """Scan top-level visible windows to extract currently open user-visible executables."""
-    exes = set()
-    def enum_cb(hwnd, extra):
-        if win32gui.IsWindowVisible(hwnd):
-            title = win32gui.GetWindowText(hwnd)
-            if title and title != "System/Background Process":
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                if pid > 0:
-                    try:
-                        proc = psutil.Process(pid)
-                        name = proc.name()
-                        if name:
-                            exes.add(name.lower())
-                    except Exception:
-                        pass
-        return True
-    
-    try:
-        win32gui.EnumWindows(enum_cb, None)
-    except Exception as e:
-        print(f"[UI] Error enumerating windows: {e}")
-        
-    # Exclude typical system shells / tracker itself from the list to avoid cluttering
-    excluded_defaults = {"explorer.exe", "timetracker.exe", "python.exe", "pythonw.exe"}
-    filtered_exes = [name for name in exes if name not in excluded_defaults]
-    return sorted(list(filtered_exes))
+# get_open_window_exes is imported from platform_utils
 
 class ProjectSubRow(tk.Frame):
     """Custom compact row displaying a nested project's duration. Inherits from tk.Frame for speed."""
@@ -893,12 +882,13 @@ class TrackerDashboard(ctk.CTk):
         self.minsize(850, 550)
         self.configure(fg_color=THEME['bg_main'])
         
-        # Set both taskbar and window icons from the packaged application ICO
+        # Set both taskbar and window icons from the packaged application icon
         try:
-            icon_base_dir = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
-            icon_ico_path = os.path.join(icon_base_dir, "Assets", "icon.ico")
-            if os.path.exists(icon_ico_path):
-                self.iconbitmap(icon_ico_path)
+            if sys.platform == "win32":
+                icon_base_dir = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.dirname(os.path.abspath(__file__))
+                icon_ico_path = os.path.join(icon_base_dir, "Assets", "icon.ico")
+                if os.path.exists(icon_ico_path):
+                    self.iconbitmap(icon_ico_path)
 
             self.logo_pil = create_tray_icon_image(256, 256)
             self.logo_tk = ImageTk.PhotoImage(self.logo_pil)
@@ -1142,32 +1132,21 @@ class TrackerDashboard(ctk.CTk):
         self.interval_menu.set(current_option)
         self.interval_menu.pack(side="right", padx=15, pady=15)
         
-        # Startup Settings Card (Registry Toggle)
+        # Startup Settings Card (Registry on Windows / LaunchAgent on macOS)
         startup_card = ctk.CTkFrame(self.settings_scroll, fg_color=THEME['bg_card'], corner_radius=8)
         startup_card.pack(fill="x", padx=10, pady=5)
         
-        # Check current Windows Startup registry status
-        is_startup_enabled = False
-        try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
-            try:
-                winreg.QueryValueEx(key, "LocalTimeTracker")
-                is_startup_enabled = True
-            except FileNotFoundError:
-                pass
-            winreg.CloseKey(key)
-        except Exception:
-            pass
+        is_startup = is_startup_enabled()
             
         self.startup_switch = ctk.CTkSwitch(
             startup_card,
-            text="Run at Windows Startup",
+            text=get_startup_label(),
             command=self._toggle_startup,
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             progress_color=THEME['accent'],
             fg_color=THEME['btn_bg']
         )
-        if is_startup_enabled:
+        if is_startup:
             self.startup_switch.select()
         else:
             self.startup_switch.deselect()
@@ -1468,7 +1447,9 @@ class TrackerDashboard(ctk.CTk):
         
         quick_add_desc = ctk.CTkLabel(
             quick_add_info_frame,
-            text="Select from currently open windows or type a custom executable name (e.g. notepad.exe) to assign it to a category.",
+            text="Select from currently open windows or type a custom app name (e.g. blender) to assign it to a category."
+            if sys.platform == "darwin"
+            else "Select from currently open windows or type a custom executable name (e.g. notepad.exe) to assign it to a category.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -1630,34 +1611,9 @@ class TrackerDashboard(ctk.CTk):
         self.build_settings_tab()
 
     def _toggle_startup(self):
-        """Enable or disable registry key to start the app automatically when Windows boots."""
+        """Enable or disable auto-start on system boot/login."""
         enabled = self.startup_switch.get() == 1
-        REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-        REG_NAME = "LocalTimeTracker"
-        
-        try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_KEY, 0, winreg.KEY_WRITE)
-            if enabled:
-                # Find executable path dynamically (handles script mode and compiled EXE)
-                if getattr(sys, 'frozen', False):
-                    exe_path = sys.executable
-                else:
-                    # Point to script file with pythonw.exe
-                    python_exe = sys.executable.replace("python.exe", "pythonw.exe")
-                    script_path = os.path.abspath(sys.argv[0])
-                    exe_path = f'"{python_exe}" "{script_path}"'
-                
-                winreg.SetValueEx(key, REG_NAME, 0, winreg.REG_SZ, exe_path)
-                print(f"[UI] Enabled run at startup in registry pointing to: {exe_path}")
-            else:
-                try:
-                    winreg.DeleteValue(key, REG_NAME)
-                    print("[UI] Disabled run at startup in registry.")
-                except FileNotFoundError:
-                    pass
-            winreg.CloseKey(key)
-        except Exception as e:
-            print(f"[UI] Error toggling startup registry key: {e}")
+        set_startup_enabled(enabled)
 
     def _change_db_folder(self):
         """Open a directory picker, copy the current database, and update configuration paths."""
@@ -1699,12 +1655,7 @@ class TrackerDashboard(ctk.CTk):
             if self.tracker:
                 self.tracker.db_path = new_db_path
                 
-            config_dir = os.path.join(
-                os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), 
-                "LocalTimeTracker"
-            )
-            config_path = os.path.join(config_dir, "config.json")
-            os.makedirs(config_dir, exist_ok=True)
+            config_path = get_config_path()
             with open(config_path, "w") as f:
                 json.dump({"db_folder": new_db_dir}, f)
                 
@@ -2249,6 +2200,8 @@ class TrackerDashboard(ctk.CTk):
         """Show and focus the window."""
         self.deiconify()
         self.lift()
+        self.attributes("-topmost", True)
+        self.after(100, lambda: self.attributes("-topmost", False))
         self.focus_force()
 
     def hide_window(self):
@@ -2303,7 +2256,7 @@ class TrackerDashboard(ctk.CTk):
                                 download_url = asset.get("browser_download_url")
                                 break
                         
-                        if download_url and getattr(sys, 'frozen', False):
+                        if download_url and getattr(sys, 'frozen', False) and sys.platform == "win32":
                             # Running as compiled EXE - do auto-update
                             import threading
                             threading.Thread(
@@ -2395,9 +2348,9 @@ class TrackerDashboard(ctk.CTk):
         if not app_name or app_name == "Select or type app name...":
             return
             
-        # Normalize: strip, lowercase, ensure it has a .exe suffix if it has no extension
+        # Normalize: strip, lowercase; append .exe only on Windows
         app_name = app_name.lower()
-        if not app_name.endswith(".exe") and "." not in app_name:
+        if sys.platform == "win32" and not app_name.endswith(".exe") and "." not in app_name:
             app_name += ".exe"
             
         category = self.add_cat_menu.get()

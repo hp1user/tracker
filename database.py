@@ -150,7 +150,12 @@ def get_browser_highlights(db_path, date_str):
     Return platform-specific highlights for browser usage.
     Looks for major platforms (YouTube, GitHub, etc.) inside browser window titles.
     """
-    browser_exes = ('chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'operagx.exe', 'vivaldi.exe', 'arc.exe')
+    browser_exes = (
+        'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe',
+        'opera.exe', 'operagx.exe', 'opera gx.exe', 'vivaldi.exe', 'arc.exe',
+        'google chrome', 'safari', 'microsoft edge', 'firefox',
+        'brave browser', 'opera', 'opera gx', 'vivaldi', 'arc',
+    )
     conn = get_db_connection(db_path)
     try:
         query = f"""
@@ -538,14 +543,14 @@ def extract_general_project(title):
 
 def extract_project_name(exe_name, window_title):
     exe_lower = exe_name.lower()
-    if 'unity.exe' in exe_lower:
+    if 'unity' in exe_lower:
         project = extract_unity_project(window_title)
-    elif 'blender.exe' in exe_lower:
+    elif 'blender' in exe_lower:
         project = extract_blender_project(window_title)
-    elif 'maya.exe' in exe_lower:
+    elif 'maya' in exe_lower:
         project = extract_maya_project(window_title)
     elif 'substance' in exe_lower:
-        project = project_name = extract_substance_project(window_title)
+        project = extract_substance_project(window_title)
     else:
         project = extract_general_project(window_title)
         

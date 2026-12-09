@@ -1,5 +1,7 @@
 pystray>=0.19.5
 Pillow>=10.3.0
-pywin32>=306
 psutil>=5.9.8
 customtkinter>=5.2.2
+pywin32>=306; sys_platform == "win32"
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
+pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
