@@ -271,27 +271,33 @@ def connect_google_drive(timeout_seconds=180):
                 )
                 return
 
+            if parsed.path not in ("", "/"):
+                self.send_response(204)
+                self.end_headers()
+                return
+
             qs = urllib.parse.parse_qs(parsed.query)
-            if qs.get("state", [None])[0] != state:
-                result["error"] = "Invalid OAuth state."
-                self._send_html("<h2>Authentication failed</h2><p>Invalid state. You may close this tab.</p>")
-                done_event.set()
-                return
+            if "code" in qs or "error" in qs or "state" in qs:
+                if qs.get("state", [None])[0] != state:
+                    result["error"] = "Invalid OAuth state."
+                    self._send_html("<h2>Authentication failed</h2><p>Invalid state. You may close this tab.</p>")
+                    done_event.set()
+                    return
 
-            if "error" in qs:
-                result["error"] = qs["error"][0]
-                self._send_html(f"<h2>Authentication cancelled</h2><p>{result['error']}. You may close this tab.</p>")
-                done_event.set()
-                return
+                if "error" in qs:
+                    result["error"] = qs["error"][0]
+                    self._send_html(f"<h2>Authentication cancelled</h2><p>{result['error']}. You may close this tab.</p>")
+                    done_event.set()
+                    return
 
-            if "code" in qs:
-                result["code"] = qs["code"][0]
-                self._send_html(
-                    "<h2>WofstudioZ Time Tracker connected!</h2>"
-                    "<p>Google Drive sync is now linked. You can close this tab and return to the app.</p>"
-                )
-                done_event.set()
-                return
+                if "code" in qs:
+                    result["code"] = qs["code"][0]
+                    self._send_html(
+                        "<h2>WofstudioZ Time Tracker connected!</h2>"
+                        "<p>Google Drive sync is now linked. You can close this tab and return to the app.</p>"
+                    )
+                    done_event.set()
+                    return
 
             self._send_html("<p>Waiting for authentication...</p>")
 

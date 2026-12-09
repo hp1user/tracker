@@ -92,6 +92,35 @@ python main.py
 
 ---
 
+## ☁️ Google Drive Cloud Sync Setup
+
+### Option A: Prebuilt Releases (`.exe` / `.app`)
+If you downloaded a release build that already bundles `google_oauth.json`:
+1. Open **Settings** → **Google Drive Cloud Sync (Multi-Device)**.
+2. Click **Connect Google Drive**, then click **Continue to Google Sign-In** in the browser tab that opens.
+3. Choose your Google account and **check the Google Drive permission box** (`drive.file`) so Time Tracker can create and sync its `LocalTimeTracker/` folder.
+4. Return to the app, enter a name under **This Device Name** (e.g., `Windows PC` or `MacBook`), and click **Save Name**.
+5. Sync runs automatically **every hour**, as well as when you click **Sync & Refresh** or **Quit**. Use the sidebar filter (**All Devices**, **This Device**, or a specific device) to view combined or per-device time.
+
+### Option B: Running from Source / Self-Building (`google_oauth.json`)
+`google_oauth.json` is excluded from Git (`.gitignore`), so if you run from source (`python main.py` / `./run_mac.sh`) or build your own release:
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
+2. Go to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.
+3. Go to **APIs & Services → OAuth consent screen**:
+   * Choose **External** and fill in the required app details.
+   * While in **Testing** mode, add your Google account(s) under **Test users** (or publish the app to **In production** for general use).
+4. Go to **APIs & Services → Credentials → + Create Credentials → OAuth client ID**:
+   * Select **Desktop app**, give it a name (e.g., `TimeTracker`), and click **Create**.
+   * Download the client JSON immediately (Google hides client secrets after initial creation; if needed later, open the client and click **+ Add secret**).
+5. Rename the downloaded file to `google_oauth.json` and place it in one of these locations:
+   * **Project root** (`tracker/google_oauth.json`): works when running from source and is automatically bundled into `TimeTracker.exe` / `TimeTracker.app` by `TimeTracker.spec`.
+   * **Windows config folder**: `%LOCALAPPDATA%\LocalTimeTracker\google_oauth.json`
+   * **macOS config folder**: `~/Library/Application Support/LocalTimeTracker/google_oauth.json`
+   * *(Alternative)* Set the `TIMETRACKER_GOOGLE_CLIENT_ID` and `TIMETRACKER_GOOGLE_CLIENT_SECRET` environment variables.
+6. **Multi-Device Tip**: Use the **same `google_oauth.json` (same Client ID)** on both your Windows PC and Mac—because `drive.file` scopes access per Client ID, both devices must share the same Client ID to see and merge each other's synced data.
+
+---
+
 ## 💻 Standalone Compilation
 
 ### Windows (`.exe`)
