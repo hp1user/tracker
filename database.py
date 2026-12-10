@@ -569,29 +569,30 @@ def extract_blender_project(title):
         return "New Project"
     return title.strip()
 
+def _clean_maya_path_part(path_part):
+    """Extract the Maya scene filename, stripping any '--- <selection>' suffix."""
+    scene_part = path_part.split("---")[0].rstrip('*').strip()
+    if not scene_part or scene_part.lower() == "untitled":
+        return "Untitled Scene"
+    filename = os.path.basename(scene_part).rstrip('*').strip()
+    return filename or "Untitled Scene"
+
+
 def extract_maya_project(title):
     if not title or title.strip() == "System/Background Process":
         return "Untitled Scene"
     
-    # 1. Check for suffix pattern: E.g., "C:\path\to\scene.mb* - Autodesk Maya 2024"
+    # 1. Check for suffix pattern: E.g., "C:\path\to\scene.mb* --- pCube1 - Autodesk Maya 2024"
     if " - Autodesk Maya" in title:
         path_part = title.split(" - Autodesk Maya")[0].strip()
-        filename = os.path.basename(path_part)
-        filename = filename.rstrip('*').strip()
-        if filename:
-            return filename
+        return _clean_maya_path_part(path_part)
             
-    # 2. Check for prefix pattern: E.g., "Autodesk Maya 2024: C:\path\to\scene.mb"
+    # 2. Check for prefix pattern: E.g., "Autodesk Maya 2024: C:\path\to\scene.mb --- Orphan_Plane"
     if "autodesk maya" in title.lower():
         parts = title.split(":")
         if len(parts) >= 2:
             path_part = ":".join(parts[1:]).strip()
-            if path_part.lower() == "untitled":
-                return "Untitled Scene"
-            filename = os.path.basename(path_part)
-            filename = filename.rstrip('*').strip()
-            if filename:
-                return filename
+            return _clean_maya_path_part(path_part)
                 
     return "Untitled Scene"
 

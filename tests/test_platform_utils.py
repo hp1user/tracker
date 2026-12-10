@@ -20,6 +20,22 @@ class TestCrossPlatformSupport(unittest.TestCase):
             database.extract_project_name("Blender", "Blender [character.blend]"),
             "character.blend",
         )
+        self.assertEqual(
+            database.extract_project_name("maya.exe", r"Autodesk Maya 2024: C:\Scenes\Jade.mb --- Orphan_Plane"),
+            "Jade.mb",
+        )
+        self.assertEqual(
+            database.extract_project_name("maya.exe", r"C:\Scenes\Jade.mb* --- pCylinder1.e[5:9] - Autodesk Maya 2024"),
+            "Jade.mb",
+        )
+        self.assertEqual(
+            database.extract_project_name("maya.exe", r"Autodesk Maya 2024: C:\Scenes\jade01.mb --- pPlane1"),
+            "jade01.mb",
+        )
+        self.assertEqual(
+            database.extract_project_name("maya.exe", "Autodesk Maya 2024: untitled --- pCube1"),
+            "Unsaved",
+        )
 
     def test_browser_highlights_include_macos_browsers(self):
         with tempfile.TemporaryDirectory() as tmp:
