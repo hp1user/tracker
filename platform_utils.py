@@ -85,16 +85,7 @@ def check_single_instance():
         _lock_handle = fp
         return True
     except BlockingIOError:
-        try:
-            import tkinter as tk
-            from tkinter import messagebox
-
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showinfo("Time Tracker", "Time Tracker is already running.")
-            root.destroy()
-        except Exception:
-            print("[Main] Time Tracker is already running.")
+        print("[Main] Time Tracker is already running.")
         return False
     except Exception as e:
         print(f"[Main] Error checking single instance: {e}")

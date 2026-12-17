@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import signal
 import database
 import cloud_sync
 from platform_utils import check_single_instance, get_config_path
@@ -67,18 +68,41 @@ def main():
         print("[Main] Showing dashboard window.")
         app.after(0, app.show_window)
 
-    def quit_application():
+    _quitting = False
+
+    def quit_application(skip_cloud_sync=False):
+        nonlocal _quitting
+        if _quitting:
+            return
+        _quitting = True
         print("[Main] Initiating application shutdown...")
         # 1. Stop the tracker (flushes remaining data and joins thread)
         tracker.stop()
-        # 2. Final cloud sync if connected
-        if cloud_sync.is_connected():
+        # 2. Final cloud sync if connected (skip during OS shutdown/SIGTERM so macOS shuts down fast)
+        if not skip_cloud_sync and cloud_sync.is_connected():
             ok, msg = cloud_sync.sync_now(db_path)
             print(f"[Main] Final Google Drive sync: {ok} ({msg})")
         # 3. Stop the tray icon
         tray.stop()
         # 4. Destroy Tkinter window to terminate mainloop
-        app.after(0, app.destroy)
+        try:
+            app.after(0, app.destroy)
+        except Exception:
+            pass
+
+    if sys.platform == "darwin":
+        try:
+            app.createcommand("::tk::mac::Quit", lambda: quit_application(skip_cloud_sync=True))
+        except Exception:
+            pass
+
+    def _handle_signal(signum, frame):
+        print(f"[Main] Received signal {signum}. Shutting down...")
+        quit_application(skip_cloud_sync=True)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _handle_signal)
 
     # Initialize and start system tray
     tray = SystemTrayApp(on_open_dashboard=show_dashboard, on_quit=quit_application)
