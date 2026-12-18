@@ -1,4 +1,4 @@
-# ⏱️ Time Tracker (v1.0.7)
+# ⏱️ Time Tracker (v1.0.8)
 
 A premium, local-only, and privacy-first time tracking application for **Windows** and **macOS**. It runs quietly in the system tray / menu bar, monitors active applications, filters out system idle time, and presents detailed productivity metrics in a sleek, lag-free dark mode dashboard.
 
@@ -15,6 +15,11 @@ A premium, local-only, and privacy-first time tracking application for **Windows
 * **📦 Database Relocation & Migration**: Change your tracking database location at any time. The app safely pauses background tracking, copies the SQLite file to preservation, updates app settings, and resumes automatically.
 * **☁️ Optional Google Drive Cloud Sync**: Connect your own Google account in **Settings** to sync usage hourly (plus on **Sync & Refresh** and **Quit**) into your personal `LocalTimeTracker/` Drive folder and combine Windows + macOS time in one dashboard.
 * **🔒 Privacy-First**: Zero tracking telemetry. All local metrics stay in SQLite (`tracker.db`), and optional cloud sync goes only to your own Google Drive using `drive.file` scope.
+
+### v1.0.8 Updates
+
+* **Graceful Google Drive Token Refresh**: Automatically clears expired/revoked OAuth tokens (`invalid_grant`) on both Windows and macOS and prompts to reconnect in **Settings**.
+* **Clean macOS Shutdown & Duplicate Launch**: Handles `SIGTERM`, `SIGHUP`, and `::tk::mac::Quit` cleanly without blocking Shut Down, and exits duplicate instances silently on macOS.
 
 ### v1.0.7 Updates
 

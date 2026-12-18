@@ -1,6 +1,6 @@
 # Time Tracker (Windows & macOS) - Project Documentation
 
-> **Current application version: v1.0.7**
+> **Current application version: v1.0.8**
 
 This document provides a comprehensive overview of the **Windows Time Tracker** project, detailing its architecture, file structure, configuration, compilation processes, key technical solutions, and a full repository copy of all un-truncated source code files. Use this file as your reference to set up, run, and continue developing the tracker in your new Git repository (`D:\Extra\tracker`).
 
@@ -82,7 +82,7 @@ To compile the application into a single, windowless executable that boots quiet
 
 ### 4. Application Icon and Version
 * **Problem**: The executable/taskbar icon did not match the application logo, and the UI reported the older version.
-* **Solution**: `Assets/icon.ico` (Windows) and `Assets/icon.icns` (macOS) are generated from `Assets/icon.png`, packaging uses the matching icon, and the application update checker/UI now report v1.0.7.
+* **Solution**: `Assets/icon.ico` (Windows) and `Assets/icon.icns` (macOS) are generated from `Assets/icon.png`, packaging uses the matching icon, and the application update checker/UI now report v1.0.8.
 
 ### 6. macOS Support & Menu Bar Isolation (v1.0.7)
 * **Problem**: Running `pystray` (`PyObjC`) and `Tkinter` (`Tcl/Tk`) on the same main Cocoa thread on macOS caused `SIGABRT` (`PyEval_RestoreThread: tstate is NULL`) when clicking menu bar items, and Apple's system Tk 8.5.9 rendered blank grey CustomTkinter windows.
@@ -2231,7 +2231,7 @@ class TrackerDashboard(ctk.CTk):
         
         update_desc = ctk.CTkLabel(
             update_info_frame,
-            text="Current version: v1.0.7. Check for new updates on GitHub.",
+            text="Current version: v1.0.8. Check for new updates on GitHub.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=THEME['text_secondary'],
             anchor="w"
@@ -3229,7 +3229,7 @@ class TrackerDashboard(ctk.CTk):
         import webbrowser
         import tkinter.messagebox as messagebox
         
-        current_version = "v1.0.7"
+        current_version = "v1.0.8"
         url = "https://api.github.com/repos/hp1user/tracker/releases/latest"
         req = urllib.request.Request(
             url, 

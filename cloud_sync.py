@@ -207,15 +207,28 @@ def _get_valid_access_token():
         return data["access_token"]
 
     client_id, client_secret = _get_oauth_client()
-    refreshed = _http_form(
-        GOOGLE_TOKEN_URI,
-        {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": data["refresh_token"],
-            "grant_type": "refresh_token",
-        },
-    )
+    try:
+        refreshed = _http_form(
+            GOOGLE_TOKEN_URI,
+            {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": data["refresh_token"],
+                "grant_type": "refresh_token",
+            },
+        )
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8")
+        except Exception:
+            pass
+        if "invalid_grant" in err_body or e.code in (400, 401):
+            disconnect_google_drive()
+            raise RuntimeError(
+                "Google Drive session expired or was revoked. Please reconnect Google Drive in Settings."
+            )
+        raise
     data["access_token"] = refreshed["access_token"]
     data["expires_at"] = now + int(refreshed.get("expires_in", 3600))
     save_token_data(data)

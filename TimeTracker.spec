@@ -64,7 +64,7 @@ if sys.platform == 'darwin':
         bundle_identifier='com.wofstudioz.timetracker',
         info_plist={
             'CFBundleDisplayName': 'WofstudioZ Time Tracker',
-            'CFBundleShortVersionString': '1.0.7',
+            'CFBundleShortVersionString': '1.0.8',
             'NSHighResolutionCapable': True,
             'LSUIElement': True,
         },
